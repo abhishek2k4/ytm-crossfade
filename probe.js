@@ -456,7 +456,9 @@
     const dashboardHost = document.createElement("div");
     dashboardHost.id = "ytm-crossfade-dashboard-host";
     dashboardHost.style.cssText = "position:fixed;right:20px;bottom:20px;z-index:2147483647;";
-    (document.documentElement || document.body).appendChild(dashboardHost);
+    const dashboardRoot = document.documentElement || document.body;
+    if (dashboardRoot) dashboardRoot.appendChild(dashboardHost);
+    else document.addEventListener("DOMContentLoaded", () => (document.body || document.documentElement).appendChild(dashboardHost), { once: true });
     const dashboard = dashboardHost.attachShadow({ mode: "open" });
 
     dashboard.innerHTML = `
@@ -661,12 +663,14 @@
       $("duration-label").textContent = Number($("duration").value).toFixed(1) + " sec";
     });
     $("close").addEventListener("click", () => {
-      if (mixStatus === "running") stopMix(true);
+      stopMix(true);
+      destroyShadowPlayer();
+      try { nativePlayer()?.playVideo?.(); } catch {}
+      window.clearInterval(renderTimer);
       dashboardHost.remove();
-      window[DASHBOARD_KEY] = false;
     });
 
-    window.setInterval(render, 250);
+    const renderTimer = window.setInterval(render, 250);
     render();
     playerLog("live-mix-dashboard-ready");
   }
