@@ -787,7 +787,8 @@
       let rampStarted = false;
 
       try {
-        // First wait for YTM to switch its native player to the expected item.
+        // Wait for YTM to advance to the expected item. The shadow player
+        // remains the audible source for the entire native loading period.
         const trackDeadline = Date.now() + 12000;
         while (Date.now() < trackDeadline && handoffId === handoffRunId) {
           const { data, state } = currentNativeData();
@@ -809,55 +810,63 @@
           return;
         }
 
-        // Seek the silent native player to the shadow player's live position.
-        // Keep the shadow at full volume while the native player completes its
-        // seek and demonstrates that its media clock is actually advancing.
-        const targetTime = Math.max(0, Number(shadow.getCurrentTime?.() || 0) - 0.2);
-        try { native.seekTo?.(targetTime, true); } catch {}
-
-        const mediaElements = Array.from(native.querySelectorAll?.("video,audio") || []);
+        const readNativeMedia = () =>
+          Array.from(native.querySelectorAll?.("video,audio") || []);
         const readNativeTime = () => {
-          const media = mediaElements.find(element => element.readyState >= 2);
+          const media = readNativeMedia().find(element => element.readyState >= 2);
           const mediaTime = Number(media?.currentTime);
           return Number.isFinite(mediaTime) ? mediaTime : Number(native.getCurrentTime?.() || 0);
         };
-        const mediaIsReady = () => mediaElements.length === 0 ||
-          mediaElements.some(media => media.readyState >= 2 && !media.seeking && !media.paused);
+        const mediaIsReady = () => {
+          const media = readNativeMedia();
+          return media.length === 0 ||
+            media.some(element => element.readyState >= 2 && !element.seeking && !element.paused);
+        };
 
-        const waitForNativeSync = async (target, timeoutMs, requiredSamples) => {
+        // Seek just behind the shadow clock, then compare both clocks live.
+        // A fixed timestamp can become stale while the native seek is pending.
+        const seekNativeToShadow = () => {
+          const shadowTime = Number(shadow.getCurrentTime?.() || 0);
+          try { native.seekTo?.(Math.max(0, shadowTime - 0.12), true); } catch {}
+        };
+
+        const waitForLiveClockSync = async (timeoutMs, requiredSamples) => {
           const deadline = Date.now() + timeoutMs;
-          let previousTime = -1;
+          let previousNative = -1;
+          let previousShadow = -1;
           let stableSamples = 0;
 
           while (Date.now() < deadline && handoffId === handoffRunId) {
             if (currentNativeData().data?.video_id !== expectedId) return false;
-            const nativeTime = readNativeTime();
-            const nearTarget = Math.abs(nativeTime - target) <= 0.8;
-            const advancing = previousTime < 0 || nativeTime > previousTime + 0.025;
 
-            if (nearTarget && mediaIsReady() && advancing) stableSamples += 1;
-            else stableSamples = 0;
+            const nativeTime = readNativeTime();
+            const shadowTime = Number(shadow.getCurrentTime?.() || 0);
+            const drift = Math.abs(shadowTime - nativeTime);
+            const nativeAdvancing = previousNative < 0 || nativeTime > previousNative + 0.02;
+            const shadowAdvancing = previousShadow < 0 || shadowTime > previousShadow + 0.02;
+
+            if (drift <= 0.22 && mediaIsReady() && nativeAdvancing && shadowAdvancing) {
+              stableSamples += 1;
+            } else {
+              stableSamples = 0;
+            }
 
             if (stableSamples >= requiredSamples) return true;
-            previousTime = nativeTime;
-            await wait(100);
+            previousNative = nativeTime;
+            previousShadow = shadowTime;
+            await wait(70);
           }
           return false;
         };
 
-        let synced = await waitForNativeSync(targetTime, 5000, 3);
+        seekNativeToShadow();
+        let synced = await waitForLiveClockSync(4500, 3);
 
-        if (synced) {
-          // The shadow kept playing while the native player loaded. Correct
-          // any remaining drift once, close to the handoff, before opening
-          // the volume ramp.
-          const shadowNow = Number(shadow.getCurrentTime?.() || 0);
-          const nativeNow = readNativeTime();
-          if (Math.abs(shadowNow - nativeNow) > 0.35) {
-            const finalTarget = Math.max(0, shadowNow - 0.12);
-            try { native.seekTo?.(finalTarget, true); } catch {}
-            synced = await waitForNativeSync(finalTarget, 2500, 2);
-          }
+        // A second near-live seek handles YTM loading/seek latency without
+        // ever rewinding the audible shadow player.
+        if (!synced && handoffId === handoffRunId) {
+          seekNativeToShadow();
+          synced = await waitForLiveClockSync(3000, 3);
         }
 
         if (handoffId !== handoffRunId) return;
@@ -867,10 +876,9 @@
           return;
         }
 
-        // Tiny equal-power overlap. This starts only after the native media
-        // element is ready and its playback clock has stabilised.
+        // Switch only after both players are audibly time-aligned.
         const startedAt = performance.now();
-        const duration = 420;
+        const duration = 300;
         rampStarted = true;
 
         const ramp = (now) => {
@@ -898,11 +906,15 @@
 
         requestAnimationFrame(ramp);
       } catch (error) {
-        setStatus("Native handoff hiccup · keeping the incoming track active: " + (error?.message || String(error)));
-        handoffBusy = false;
+        if (handoffId === handoffRunId) {
+          setStatus("Native handoff hiccup · keeping the incoming track active: " + (error?.message || String(error)));
+          handoffBusy = false;
+        }
       } finally {
-        // While requestAnimationFrame owns the handoff, keep the guard raised.
-        if (!rampStarted && handoffBusy) handoffBusy = false;
+        // An older cancelled handoff must not clear the busy flag of a newer one.
+        if (!rampStarted && handoffId === handoffRunId && handoffBusy) {
+          handoffBusy = false;
+        }
       }
     }
 
