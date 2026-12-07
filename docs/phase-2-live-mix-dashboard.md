@@ -13,11 +13,13 @@ Automatically detect the next track in YouTube Music's current queue, preload it
 
 ## Automatic behavior
 
-- Reads the selected queue index and the following queue item from YTM's page queue store.
+- Verifies that YTM's selected queue item matches the actual native player's video ID before reading the immediate successor. If the selected index is stale during initial hydration, it falls back only when the current video ID has one unambiguous queue match.
+- Requires the same current/next pair across three consecutive polls before preloading, and validates that pair again after preload and immediately before the fade.
+- Waits for YTM's own queue state to settle after page reload; ambiguous queue state is ignored rather than guessed.
 - Creates a second YTM player for that queue item and starts it muted.
 - Monitors the native player's remaining duration.
 - Starts the equal-power fade when remaining time is within the configured fade duration. Both players use the current track's starting volume as their shared ceiling (for example, 75% fades to 75%, not 100%).
-- Advances the native YTM queue after the outgoing track has faded.
+- Does not call `nextVideo()` or manually advance the native queue; it lets YTM perform its normal queue transition.
 - Waits for the native player to load the same incoming video, aligns both live playback clocks, then fades the shadow player out using the same volume ceiling.
 
 ## Important limitations
