@@ -347,7 +347,16 @@
           element.volume = 0;
         });
 
-        shadowPlayer.loadVideoById(videoId.trim());
+        // Cue the incoming track instead of playing it during the whole
+        // outgoing song. Otherwise its clock advances before the crossfade
+        // and the handoff starts at e.g. 25 seconds.
+        if (typeof shadowPlayer.cueVideoById === "function") {
+          shadowPlayer.cueVideoById(videoId.trim());
+        } else {
+          shadowPlayer.loadVideoById(videoId.trim());
+          try { shadowPlayer.pauseVideo?.(); } catch {}
+          try { shadowPlayer.seekTo?.(0, true); } catch {}
+        }
 
         playerLog("shadow-player-created-and-load-requested", {
           videoId: videoId.trim(),
@@ -649,11 +658,19 @@
       }
     }
 
-    function startMix() {
+    async function startMix() {
       const native = nativePlayer();
       if (!native || !shadowApi.player) { setStatus("Both native and shadow players are required."); return; }
-      if (shadowApi.player.getPlayerState?.() !== 1) {
-        setStatus("The next track is not playing yet. Load it and wait for playback to start.");
+      if (mixStatus === "running") return;
+      // Start the cued track at the beginning only when the fade is due.
+      shadowApi.setVolume(0);
+      shadowApi.playMuted();
+      const readyDeadline = Date.now() + 8000;
+      while (Date.now() < readyDeadline && shadowApi.player?.getPlayerState?.() !== 1) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      if (!shadowApi.player || shadowApi.player.getPlayerState?.() !== 1) {
+        setStatus("Incoming track did not start. Crossfade was skipped.");
         return;
       }
       nativeStartVolume = readVolume(native);
@@ -728,9 +745,8 @@
         shadowTrackArtist = next.artist || "YouTube Music queue";
         setStatus("Preparing next track automatically…");
         await shadowApi.create(next.videoId);
-        shadowApi.playMuted();
         shadowApi.setVolume(0);
-        setStatus("Next track preloaded · waiting for the current track to approach its end.");
+        setStatus("Next track cued silently · waiting for the current track to approach its end.");
       } catch (error) {
         setStatus("Automatic preload failed: " + (error?.message || String(error)));
       } finally {
@@ -806,8 +822,7 @@
       const currentTime = Number(player.getCurrentTime?.() || 0);
       const duration = Number(player.getDuration?.() || 0);
       const remaining = duration - currentTime;
-      if (Number.isFinite(remaining) && remaining > 0 && remaining <= Number($("duration").value) + 0.75 &&
-          shadowApi.player.getPlayerState?.() === 1) {
+      if (Number.isFinite(remaining) && remaining > 0 && remaining <= Number($("duration").value) + 0.75) {
         startMix();
       }
     }
