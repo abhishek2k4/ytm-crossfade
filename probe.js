@@ -347,16 +347,12 @@
           element.volume = 0;
         });
 
-        // Cue the incoming track instead of playing it during the whole
-        // outgoing song. Otherwise its clock advances before the crossfade
-        // and the handoff starts at e.g. 25 seconds.
-        if (typeof shadowPlayer.cueVideoById === "function") {
-          shadowPlayer.cueVideoById(videoId.trim());
-        } else {
-          shadowPlayer.loadVideoById(videoId.trim());
-          try { shadowPlayer.pauseVideo?.(); } catch {}
-          try { shadowPlayer.seekTo?.(0, true); } catch {}
-        }
+        // Keep the known-working loadVideoById path. cueVideoById can
+        // interfere with YTM's internal queue semantics in this embedded player.
+        // Immediately pause the shadow player so its clock cannot run ahead.
+        shadowPlayer.loadVideoById(videoId.trim());
+        try { shadowPlayer.pauseVideo?.(); } catch {}
+        try { shadowPlayer.seekTo?.(0, true); } catch {}
 
         playerLog("shadow-player-created-and-load-requested", {
           videoId: videoId.trim(),
@@ -662,8 +658,10 @@
       const native = nativePlayer();
       if (!native || !shadowApi.player) { setStatus("Both native and shadow players are required."); return; }
       if (mixStatus === "running") return;
-      // Start the cued track at the beginning only when the fade is due.
+      // Start the already-loaded, paused shadow track from exactly 0:00
+      // only when the fade is due. Do not use cueVideoById here.
       shadowApi.setVolume(0);
+      try { shadowApi.player.seekTo?.(0, true); } catch {}
       shadowApi.playMuted();
       const readyDeadline = Date.now() + 8000;
       while (Date.now() < readyDeadline && shadowApi.player?.getPlayerState?.() !== 1) {
@@ -746,7 +744,7 @@
         setStatus("Preparing next track automatically…");
         await shadowApi.create(next.videoId);
         shadowApi.setVolume(0);
-        setStatus("Next track cued silently · waiting for the current track to approach its end.");
+        setStatus("Next track loaded and paused at 0:00 · waiting for the current track to approach its end.");
       } catch (error) {
         setStatus("Automatic preload failed: " + (error?.message || String(error)));
       } finally {
