@@ -753,37 +753,89 @@
     async function handoffToNative(expectedId) {
       if (handoffBusy) return;
       handoffBusy = true;
+
       const native = nativePlayer();
-      const deadline = Date.now() + 12000;
+      const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+      let rampStarted = false;
+
       try {
-        while (Date.now() < deadline) {
-          const id = currentNativeData().data?.video_id;
-          if (id === expectedId && native?.getPlayerState?.() === 1) break;
-          await new Promise(resolve => setTimeout(resolve, 150));
+        // First wait for YTM to switch its native player to the expected item.
+        const trackDeadline = Date.now() + 12000;
+        while (Date.now() < trackDeadline) {
+          const { data, state } = currentNativeData();
+          if (data?.video_id === expectedId && state === 1) break;
+          await wait(100);
         }
-        const nativeData = currentNativeData().data;
-        if (nativeData?.video_id !== expectedId) {
-          // Do not unmute a different native track: the shadow track remains
-          // the audible source until YTM reaches the expected queue item.
+
+        if (currentNativeData().data?.video_id !== expectedId) {
           setStatus("YTM has not advanced to the expected next track yet. Keeping the incoming track active.");
           handoffBusy = false;
           return;
         }
+
         const shadow = shadowApi.player;
-        if (!shadow) return;
-        // Shadow has been playing throughout the fade. Seek the newly advanced
-        // native player FORWARD to that position; never rewind the shadow to 0.
-        const shadowTime = Number(shadow.getCurrentTime?.() || 0);
-        try { native.seekTo?.(shadowTime, true); } catch {}
-        const from = 100;
-        const start = performance.now();
-        const duration = 900;
+        if (!shadow || !native) {
+          setStatus("Native handoff unavailable · keeping the incoming player active.");
+          handoffBusy = false;
+          return;
+        }
+
+        // Seek the silent native player to the shadow player's live position.
+        // Keep the shadow at full volume while the native player completes its
+        // seek and demonstrates that its media clock is actually advancing.
+        const targetTime = Math.max(0, Number(shadow.getCurrentTime?.() || 0) - 0.2);
+        try { native.seekTo?.(targetTime, true); } catch {}
+
+        const mediaElements = Array.from(native.querySelectorAll?.("video,audio") || []);
+        const syncDeadline = Date.now() + 5000;
+        let previousTime = -1;
+        let stableSamples = 0;
+        let synced = false;
+
+        while (Date.now() < syncDeadline) {
+          if (currentNativeData().data?.video_id !== expectedId) break;
+
+          const nativeTime = Number(native.getCurrentTime?.() || 0);
+          const mediaReady = mediaElements.length === 0 ||
+            mediaElements.some(media => media.readyState >= 2 && !media.seeking && !media.paused);
+          const nearTarget = Math.abs(nativeTime - targetTime) <= 0.8;
+          const advancing = previousTime < 0 || nativeTime > previousTime + 0.025;
+
+          if (nearTarget && mediaReady && advancing) stableSamples += 1;
+          else stableSamples = 0;
+
+          if (stableSamples >= 3) {
+            synced = true;
+            break;
+          }
+
+          previousTime = nativeTime;
+          await wait(100);
+        }
+
+        if (!synced || currentNativeData().data?.video_id !== expectedId) {
+          setStatus("Native player is still syncing · keeping the incoming track active.");
+          handoffBusy = false;
+          return;
+        }
+
+        // Tiny equal-power overlap. This starts only after the native media
+        // element is ready and its playback clock has stabilised.
+        const startedAt = performance.now();
+        const duration = 420;
+        rampStarted = true;
+
         const ramp = (now) => {
-          const p = Math.min(1, (now - start) / duration);
-          shadowApi.setVolume(from * (1 - p));
-          setVolume(native, nativeStartVolume * p);
-          if (p < 1) requestAnimationFrame(ramp);
-          else {
+          const progress = Math.min(1, (now - startedAt) / duration);
+          const outgoingGain = Math.cos(progress * Math.PI / 2);
+          const incomingGain = Math.sin(progress * Math.PI / 2);
+
+          shadowApi.setVolume(100 * outgoingGain);
+          setVolume(native, nativeStartVolume * incomingGain);
+
+          if (progress < 1) {
+            requestAnimationFrame(ramp);
+          } else {
             shadowApi.destroy();
             shadowTrackId = "";
             shadowTrackTitle = "";
@@ -793,10 +845,14 @@
             setStatus("Automatic crossfade complete · native YouTube Music playback restored.");
           }
         };
+
         requestAnimationFrame(ramp);
-        return;
+      } catch (error) {
+        setStatus("Native handoff hiccup · keeping the incoming track active: " + (error?.message || String(error)));
+        handoffBusy = false;
       } finally {
-        if (Date.now() >= deadline) handoffBusy = false;
+        // While requestAnimationFrame owns the handoff, keep the guard raised.
+        if (!rampStarted && handoffBusy) handoffBusy = false;
       }
     }
 
