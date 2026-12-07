@@ -545,7 +545,7 @@
     append(body, durationRow, make("input", { id: "duration", type: "range", min: "2", max: "12", step: "1", value: "5" }));
     append(body,
       make("div", { class: "status", id: "status" }, "Ready · native playback is untouched until you start a crossfade."),
-      make("div", { class: "hint" }, "Manual test only. No automatic queue detection or native-player handoff yet."));
+      make("div", { class: "hint" }, "Automatic queue detection and crossfade · keep a queue loaded in YouTube Music."));
     append(panel, header, body);
     dashboard.appendChild(panel);
 
@@ -669,12 +669,137 @@
         } else if (mixStatus === "running") {
           mixFrame = 0;
           mixStatus = "complete";
-          try { native.pauseVideo?.(); } catch {}
-          setStatus("Mix complete · shadow track is now playing. Native handoff is not implemented.");
-          $("crossfade").disabled = true;
+          // Advance YTM's own queue, then hand audio back to its native player.
+          setVolume(native, 0);
+          try {
+            if (typeof native.nextVideo === "function") native.nextVideo();
+            else document.querySelector(".next-button.ytmusic-player-bar")?.click();
+          } catch (error) {
+            setStatus("Crossfade complete, but native queue advance failed: " + String(error));
+          }
+          handoffToNative(shadowTrackId);
         }
       };
       mixFrame = requestAnimationFrame(tick);
+    }
+
+
+    // Automatic queue integration. Read-only access to YTM's queue store;
+    // do not guess a next track when the queue cannot be inspected.
+    const getQueueNext = () => {
+      const queueEl = document.querySelector("#queue, ytmusic-player-queue");
+      const queueState = queueEl?.queue?.store?.store?.getState?.()?.queue;
+      if (!queueState || !Array.isArray(queueState.items)) return null;
+      const index = Number(queueState.selectedItemIndex);
+      if (!Number.isInteger(index) || index < 0) return null;
+      const item = queueState.items[index + 1];
+      const renderer = item?.playlistPanelVideoRenderer ||
+        item?.playlistPanelVideoWrapperRenderer?.primaryRenderer?.playlistPanelVideoRenderer;
+      const videoId = item?.videoId || renderer?.videoId;
+      if (!videoId) return null;
+      return {
+        videoId,
+        title: renderer?.title?.runs?.map(run => run.text).join("") ||
+          renderer?.title?.simpleText || "",
+        artist: renderer?.longBylineText?.runs?.map(run => run.text).join("") || ""
+      };
+    };
+
+    let autoBusy = false;
+    let lastNativeVideoId = "";
+    let handoffBusy = false;
+
+    async function ensureNextLoaded(next) {
+      if (!next || autoBusy || shadowApi.player?.getVideoData?.()?.video_id === next.videoId) return;
+      if (shadowTrackId === next.videoId && shadowApi.player) return;
+      autoBusy = true;
+      try {
+        if (shadowApi.application) shadowApi.destroy();
+        shadowTrackId = next.videoId;
+        shadowTrackTitle = next.title || next.videoId;
+        shadowTrackArtist = next.artist || "YouTube Music queue";
+        setStatus("Preparing next track automatically…");
+        await shadowApi.create(next.videoId);
+        shadowApi.playMuted();
+        shadowApi.setVolume(0);
+        setStatus("Next track preloaded · waiting for the current track to approach its end.");
+      } catch (error) {
+        setStatus("Automatic preload failed: " + (error?.message || String(error)));
+      } finally {
+        autoBusy = false;
+      }
+    }
+
+    async function handoffToNative(expectedId) {
+      if (handoffBusy) return;
+      handoffBusy = true;
+      const native = nativePlayer();
+      const deadline = Date.now() + 12000;
+      try {
+        while (Date.now() < deadline) {
+          const id = currentNativeData().data?.video_id;
+          if (id === expectedId && native?.getPlayerState?.() === 1) break;
+          await new Promise(resolve => setTimeout(resolve, 150));
+        }
+        const nativeData = currentNativeData().data;
+        if (nativeData?.video_id !== expectedId) {
+          setStatus("Waiting for YTM native player handoff timed out. Shadow track remains active.");
+          return;
+        }
+        const shadow = shadowApi.player;
+        if (!shadow) return;
+        const nativeTime = Number(native.getCurrentTime?.() || 0);
+        try { shadow.seekTo?.(nativeTime, true); } catch {}
+        const from = 100;
+        const start = performance.now();
+        const duration = 900;
+        const ramp = (now) => {
+          const p = Math.min(1, (now - start) / duration);
+          shadowApi.setVolume(from * (1 - p));
+          setVolume(native, p * 100);
+          if (p < 1) requestAnimationFrame(ramp);
+          else {
+            shadowApi.destroy();
+            shadowTrackId = "";
+            shadowTrackTitle = "";
+            shadowTrackArtist = "";
+            mixStatus = "idle";
+            handoffBusy = false;
+            setStatus("Automatic crossfade complete · native YouTube Music playback restored.");
+          }
+        };
+        requestAnimationFrame(ramp);
+        return;
+      } finally {
+        if (Date.now() >= deadline) handoffBusy = false;
+      }
+    }
+
+    function automaticTick() {
+      render();
+      if (mixStatus === "running" || handoffBusy || autoBusy) return;
+      const { player, data, state } = currentNativeData();
+      if (!player || !data || state !== 1) return;
+      const currentId = data.video_id || "";
+      if (lastNativeVideoId && currentId !== lastNativeVideoId) {
+        // Track changed outside our transition (manual skip, autoplay, etc.).
+        if (shadowApi.player) shadowApi.destroy();
+        shadowTrackId = "";
+      }
+      lastNativeVideoId = currentId;
+      const next = getQueueNext();
+      if (!next || next.videoId === currentId) return;
+      if (!shadowApi.player || shadowTrackId !== next.videoId) {
+        ensureNextLoaded(next);
+        return;
+      }
+      const currentTime = Number(player.getCurrentTime?.() || 0);
+      const duration = Number(player.getDuration?.() || 0);
+      const remaining = duration - currentTime;
+      if (Number.isFinite(remaining) && remaining > 0 && remaining <= Number($("duration").value) + 0.75 &&
+          shadowApi.player.getPlayerState?.() === 1) {
+        startMix();
+      }
     }
 
     $("load").addEventListener("click", loadNext);
@@ -697,7 +822,13 @@
       dashboardHost.remove();
     });
 
-    const renderTimer = window.setInterval(render, 250);
+    // The dashboard is now a monitor; queue discovery and fades run automatically.
+    $("video-id").style.display = "none";
+    $("load").style.display = "none";
+    $("crossfade").style.display = "none";
+    $("cancel").style.display = "none";
+    $("status").textContent = "Automatic mode · waiting for a readable YouTube Music queue…";
+    const renderTimer = window.setInterval(automaticTick, 500);
     render();
     console.info("[YTM Crossfade] live-mix-dashboard-ready");
   }
