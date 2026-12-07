@@ -461,66 +461,90 @@
     else document.addEventListener("DOMContentLoaded", () => (document.body || document.documentElement).appendChild(dashboardHost), { once: true });
     const dashboard = dashboardHost.attachShadow({ mode: "open" });
 
-    dashboard.innerHTML = `
-      <style>
-        * { box-sizing: border-box; }
-        .panel { width: 340px; color:#f4f4f5; background:#18181b; border:1px solid #3f3f46;
-          border-radius:14px; box-shadow:0 16px 48px #0008; font:13px/1.4 system-ui,sans-serif; overflow:hidden; }
-        header { display:flex; align-items:center; justify-content:space-between; padding:12px 14px;
-          background:#202024; border-bottom:1px solid #3f3f46; }
-        header strong { font-size:14px; letter-spacing:.2px; }
-        .tag { color:#a1a1aa; font-size:10px; text-transform:uppercase; letter-spacing:1px; }
-        .body { padding:13px; display:grid; gap:12px; }
-        .track { padding:10px; border:1px solid #3f3f46; border-radius:10px; background:#222226; }
-        .track-top { display:flex; justify-content:space-between; gap:8px; margin-bottom:5px; }
-        .track-name { font-weight:650; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-        .muted { color:#a1a1aa; font-size:11px; }
-        .volume-row { display:flex; align-items:center; gap:8px; margin-top:9px; }
-        .bar { height:6px; background:#3f3f46; border-radius:9px; flex:1; overflow:hidden; }
-        .fill { height:100%; width:0%; background:#a3e635; transition:width .12s linear; }
-        .volume { width:34px; text-align:right; font-variant-numeric:tabular-nums; color:#d4d4d8; }
-        input { width:100%; min-width:0; color:#f4f4f5; background:#09090b; border:1px solid #52525b;
-          border-radius:8px; padding:9px; outline:none; }
-        input:focus { border-color:#a3e635; }
-        button { cursor:pointer; border:1px solid #52525b; border-radius:8px; padding:8px 10px;
-          color:#f4f4f5; background:#303036; font-weight:600; }
-        button.primary { background:#a3e635; border-color:#a3e635; color:#18181b; }
-        button:disabled { opacity:.4; cursor:not-allowed; }
-        .controls { display:grid; grid-template-columns:1fr 1fr; gap:7px; }
-        .controls .wide { grid-column:1 / -1; }
-        .duration { display:flex; align-items:center; justify-content:space-between; color:#a1a1aa; }
-        input[type=range] { padding:0; accent-color:#a3e635; }
-        .status { color:#a1a1aa; font-size:11px; min-height:16px; }
-        .close { border:0; padding:2px 5px; background:transparent; color:#a1a1aa; font-size:18px; }
-        .hint { color:#a1a1aa; font-size:10px; }
-      </style>
-      <section class="panel">
-        <header><div><strong>YTM Crossfade</strong><div class="tag">Live mix monitor · phase 2</div></div><button class="close" id="close" title="Close">×</button></header>
-        <div class="body">
-          <div class="track">
-            <div class="tag">01 · Current / native</div>
-            <div class="track-top"><div class="track-name" id="current-title">Waiting for YouTube Music…</div><span class="muted" id="current-state">—</span></div>
-            <div class="muted" id="current-artist">Native player</div>
-            <div class="volume-row"><div class="bar"><div class="fill" id="current-bar"></div></div><div class="volume" id="current-volume">—</div></div>
-          </div>
-          <div class="track">
-            <div class="tag">02 · Next / shadow</div>
-            <div class="track-top"><div class="track-name" id="next-title">No next track loaded</div><span class="muted" id="next-state">—</span></div>
-            <div class="muted" id="next-artist">Paste a YTM video ID or URL below</div>
-            <div class="volume-row"><div class="bar"><div class="fill" id="next-bar"></div></div><div class="volume" id="next-volume">0%</div></div>
-          </div>
-          <input id="video-id" spellcheck="false" placeholder="YouTube Music URL or video ID" />
-          <div class="controls">
-            <button class="wide" id="load">Load next track (muted)</button>
-            <button class="primary" id="crossfade" disabled>Start crossfade</button>
-            <button id="cancel" disabled>Cancel / reset</button>
-          </div>
-          <div class="duration"><label for="duration">Crossfade duration</label><span id="duration-label">5.0 sec</span></div>
-          <input id="duration" type="range" min="2" max="12" step="1" value="5" />
-          <div class="status" id="status">Ready · native playback is untouched until you start a crossfade.</div>
-          <div class="hint">Manual test only. No automatic queue detection or native-player handoff yet.</div>
-        </div>
-      </section>`;
+    // Build the UI with DOM methods instead of innerHTML. YouTube Music
+    // enforces Trusted Types, so assigning a plain string to innerHTML throws.
+    const style = document.createElement("style");
+    style.textContent = `
+      * { box-sizing: border-box; }
+      .panel { width:340px; color:#f4f4f5; background:#18181b; border:1px solid #3f3f46; border-radius:14px; box-shadow:0 16px 48px #0008; font:13px/1.4 system-ui,sans-serif; overflow:hidden; }
+      header { display:flex; align-items:center; justify-content:space-between; padding:12px 14px; background:#202024; border-bottom:1px solid #3f3f46; }
+      header strong { font-size:14px; letter-spacing:.2px; }
+      .tag { color:#a1a1aa; font-size:10px; text-transform:uppercase; letter-spacing:1px; }
+      .body { padding:13px; display:grid; gap:12px; }
+      .track { padding:10px; border:1px solid #3f3f46; border-radius:10px; background:#222226; }
+      .track-top { display:flex; justify-content:space-between; gap:8px; margin-bottom:5px; }
+      .track-name { font-weight:650; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .muted { color:#a1a1aa; font-size:11px; }
+      .volume-row { display:flex; align-items:center; gap:8px; margin-top:9px; }
+      .bar { height:6px; background:#3f3f46; border-radius:9px; flex:1; overflow:hidden; }
+      .fill { height:100%; width:0%; background:#a3e635; transition:width .12s linear; }
+      .volume { width:34px; text-align:right; font-variant-numeric:tabular-nums; color:#d4d4d8; }
+      input { width:100%; min-width:0; color:#f4f4f5; background:#09090b; border:1px solid #52525b; border-radius:8px; padding:9px; outline:none; }
+      input:focus { border-color:#a3e635; }
+      button { cursor:pointer; border:1px solid #52525b; border-radius:8px; padding:8px 10px; color:#f4f4f5; background:#303036; font-weight:600; }
+      button.primary { background:#a3e635; border-color:#a3e635; color:#18181b; }
+      button:disabled { opacity:.4; cursor:not-allowed; }
+      .controls { display:grid; grid-template-columns:1fr 1fr; gap:7px; }
+      .controls .wide { grid-column:1 / -1; }
+      .duration { display:flex; align-items:center; justify-content:space-between; color:#a1a1aa; }
+      input[type=range] { padding:0; accent-color:#a3e635; }
+      .status { color:#a1a1aa; font-size:11px; min-height:16px; }
+      .close { border:0; padding:2px 5px; background:transparent; color:#a1a1aa; font-size:18px; }
+      .hint { color:#a1a1aa; font-size:10px; }
+    `;
+    dashboard.appendChild(style);
+
+    const make = (tag, attrs = {}, text = null) => {
+      const node = document.createElement(tag);
+      for (const [key, value] of Object.entries(attrs)) {
+        if (key === "class") node.className = value;
+        else if (key === "disabled") node.disabled = Boolean(value);
+        else node.setAttribute(key, String(value));
+      }
+      if (text !== null) node.textContent = text;
+      return node;
+    };
+    const append = (parent, ...children) => children.forEach(child => parent.appendChild(child));
+    const volumeTrack = (id, initial) => {
+      const row = make("div", { class: "volume-row" });
+      const bar = make("div", { class: "bar" });
+      append(bar, make("div", { class: "fill", id: id + "-bar" }));
+      append(row, bar, make("div", { class: "volume", id: id + "-volume" }, initial));
+      return row;
+    };
+    const trackCard = (number, label, titleId, title, stateId, artistId, artist, volumeId, volume) => {
+      const card = make("div", { class: "track" });
+      const top = make("div", { class: "track-top" });
+      append(top, make("div", { class: "track-name", id: titleId }, title), make("span", { class: "muted", id: stateId }, "—"));
+      append(card, make("div", { class: "tag" }, number + " · " + label), top,
+        make("div", { class: "muted", id: artistId }, artist), volumeTrack(volumeId, volume));
+      return card;
+    };
+
+    const panel = make("section", { class: "panel" });
+    const header = make("header");
+    const heading = make("div");
+    append(heading, make("strong", {}, "YTM Crossfade"), make("div", { class: "tag" }, "Live mix monitor · phase 2"));
+    append(header, heading, make("button", { class: "close", id: "close", title: "Close" }, "×"));
+    const body = make("div", { class: "body" });
+    append(body,
+      trackCard("01", "Current / native", "current-title", "Waiting for YouTube Music…", "current-state", "current-artist", "Native player", "current", "—"),
+      trackCard("02", "Next / shadow", "next-title", "No next track loaded", "next-state", "next-artist", "Paste a YTM video ID or URL below", "next", "0%"));
+    append(body, make("input", { id: "video-id", spellcheck: "false", placeholder: "YouTube Music URL or video ID" }));
+    const controls = make("div", { class: "controls" });
+    append(controls,
+      make("button", { class: "wide", id: "load" }, "Load next track (muted)"),
+      make("button", { class: "primary", id: "crossfade", disabled: true }, "Start crossfade"),
+      make("button", { id: "cancel", disabled: true }, "Cancel / reset"));
+    append(body, controls);
+    const durationRow = make("div", { class: "duration" });
+    append(durationRow, make("label", { for: "duration" }, "Crossfade duration"), make("span", { id: "duration-label" }, "5.0 sec"));
+    append(body, durationRow, make("input", { id: "duration", type: "range", min: "2", max: "12", step: "1", value: "5" }));
+    append(body,
+      make("div", { class: "status", id: "status" }, "Ready · native playback is untouched until you start a crossfade."),
+      make("div", { class: "hint" }, "Manual test only. No automatic queue detection or native-player handoff yet."));
+    append(panel, header, body);
+    dashboard.appendChild(panel);
 
     const $ = (id) => dashboard.getElementById(id);
     const nativePlayer = () => document.querySelector("ytmusic-player #movie_player, #movie_player");
