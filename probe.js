@@ -9,7 +9,6 @@
   const PREFIX = "[YTM Crossfade Probe]";
   const observedMedia = new WeakSet();
   const sourceBufferInfo = new WeakMap();
-  const mediaSourceInfo = new WeakMap();
 
   function log(event, details = {}) {
     console.debug(PREFIX, event, {
