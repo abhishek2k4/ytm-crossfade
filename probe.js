@@ -577,6 +577,9 @@
       $("current-state").textContent = state === 1 ? "PLAYING" : state === 3 ? "BUFFERING" : state === 2 ? "PAUSED" : "IDLE";
       $("current-bar").style.width = nativeVolume + "%";
       $("current-volume").textContent = Math.round(nativeVolume) + "%";
+      const shadowData = shadowPlayer?.getVideoData?.() || {};
+      if (shadowData.title) shadowTrackTitle = shadowData.title;
+      if (shadowData.author) shadowTrackArtist = shadowData.author;
       $("next-title").textContent = shadowTrackTitle || "No next track loaded";
       $("next-artist").textContent = shadowTrackArtist || "Paste a YTM video ID or URL below";
       $("next-state").textContent = shadowPlayer ? (shadowPlayer.getPlayerState?.() === 1 ? "PLAYING" : "READY") : "—";
@@ -617,7 +620,6 @@
         return;
       }
       nativeStartVolume = readVolume(native);
-      if (nativeStartVolume <= 0) nativeStartVolume = 100;
       shadowStartVolume = readVolume(shadowPlayer);
       mixDuration = Number($("duration").value) * 1000;
       mixStart = performance.now();
