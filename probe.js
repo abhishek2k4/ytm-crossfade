@@ -422,7 +422,9 @@
       playMuted: playShadowMuted,
       setVolume: setShadowVolume,
       pause: pauseShadowPlayer,
-      destroy: destroyShadowPlayer
+      destroy: destroyShadowPlayer,
+      get player() { return shadowPlayer; },
+      get application() { return shadowApplication; }
     });
 
     playerLog("api-ready", {
@@ -442,6 +444,7 @@
   const DASHBOARD_KEY = "__ytmCrossfadeDashboardInstalled";
   if (!window[DASHBOARD_KEY]) {
     window[DASHBOARD_KEY] = true;
+    const shadowApi = window[PLAYER_PROBE_KEY];
 
     let mixFrame = 0;
     let mixStart = 0;
@@ -586,33 +589,33 @@
       if (restore) {
         const native = nativePlayer();
         setVolume(native, nativeStartVolume);
-        if (shadowPlayer) setVolume(shadowPlayer, 0);
+        if (shadowApi.player) shadowApi.setVolume(0);
       }
       mixStatus = "idle";
-      $("crossfade").disabled = !shadowPlayer;
-      $("cancel").disabled = !shadowPlayer;
+      $("crossfade").disabled = !shadowApi.player;
+      $("cancel").disabled = !shadowApi.player;
       setStatus(restore ? "Crossfade cancelled · original volumes restored." : "Crossfade finished.");
     }
 
     function render() {
       const { player, data, state } = currentNativeData();
       const nativeVolume = readVolume(player);
-      const shadowVolume = shadowPlayer ? readVolume(shadowPlayer) : 0;
+      const shadowVolume = shadowApi.player ? readVolume(shadowApi.player) : 0;
       $("current-title").textContent = data?.title || "No track detected";
       $("current-artist").textContent = data?.author || "Native YouTube Music player";
       $("current-state").textContent = state === 1 ? "PLAYING" : state === 3 ? "BUFFERING" : state === 2 ? "PAUSED" : "IDLE";
       $("current-bar").style.width = nativeVolume + "%";
       $("current-volume").textContent = Math.round(nativeVolume) + "%";
-      const shadowData = shadowPlayer?.getVideoData?.() || {};
+      const shadowData = shadowApi.player?.getVideoData?.() || {};
       if (shadowData.title) shadowTrackTitle = shadowData.title;
       if (shadowData.author) shadowTrackArtist = shadowData.author;
       $("next-title").textContent = shadowTrackTitle || "No next track loaded";
       $("next-artist").textContent = shadowTrackArtist || "Paste a YTM video ID or URL below";
-      $("next-state").textContent = shadowPlayer ? (shadowPlayer.getPlayerState?.() === 1 ? "PLAYING" : "READY") : "—";
+      $("next-state").textContent = shadowApi.player ? (shadowApi.player.getPlayerState?.() === 1 ? "PLAYING" : "READY") : "—";
       $("next-bar").style.width = shadowVolume + "%";
       $("next-volume").textContent = Math.round(shadowVolume) + "%";
-      $("crossfade").disabled = !shadowPlayer || mixStatus === "running";
-      $("cancel").disabled = !shadowPlayer;
+      $("crossfade").disabled = !shadowApi.player || mixStatus === "running";
+      $("cancel").disabled = !shadowApi.player;
       if (mixStatus === "running") $("status").textContent = "Crossfading…";
     }
 
@@ -620,17 +623,17 @@
       const id = videoIdFromInput($("video-id").value);
       if (!id) { setStatus("Enter a valid 11-character video ID or YouTube URL."); return; }
       try {
-        if (shadowApplication) destroyShadowPlayer();
+        if (shadowApi.application) shadowApi.destroy();
         shadowTrackId = id;
         shadowTrackTitle = "";
         shadowTrackArtist = "";
         setStatus("Creating shadow player and loading track…");
-        await createShadowPlayer(id);
-        playShadowMuted();
-        const data = shadowPlayer?.getVideoData?.() || {};
+        await shadowApi.create(id);
+        shadowApi.playMuted();
+        const data = shadowApi.player?.getVideoData?.() || {};
         shadowTrackTitle = data.title || id;
         shadowTrackArtist = data.author || "YouTube Music";
-        setVolume(shadowPlayer, 0);
+        shadowApi.setVolume(0);
         setStatus("Next track loaded and playing silently. Start the crossfade when ready.");
         render();
       } catch (error) {
@@ -640,13 +643,13 @@
 
     function startMix() {
       const native = nativePlayer();
-      if (!native || !shadowPlayer) { setStatus("Both native and shadow players are required."); return; }
-      if (shadowPlayer.getPlayerState?.() !== 1) {
+      if (!native || !shadowApi.player) { setStatus("Both native and shadow players are required."); return; }
+      if (shadowApi.player.getPlayerState?.() !== 1) {
         setStatus("The next track is not playing yet. Load it and wait for playback to start.");
         return;
       }
       nativeStartVolume = readVolume(native);
-      shadowStartVolume = readVolume(shadowPlayer);
+      shadowStartVolume = readVolume(shadowApi.player);
       mixDuration = Number($("duration").value) * 1000;
       mixStart = performance.now();
       mixStatus = "running";
@@ -659,7 +662,7 @@
         const outgoing = Math.cos(progress * Math.PI / 2) * nativeStartVolume;
         const incoming = Math.sin(progress * Math.PI / 2) * 100;
         setVolume(native, outgoing);
-        setVolume(shadowPlayer, incoming);
+        shadowApi.setVolume(incoming);
         render();
         if (progress < 1 && mixStatus === "running") {
           mixFrame = requestAnimationFrame(tick);
@@ -678,7 +681,7 @@
     $("crossfade").addEventListener("click", startMix);
     $("cancel").addEventListener("click", () => {
       stopMix(true);
-      if (shadowPlayer) destroyShadowPlayer();
+      if (shadowApi.player) shadowApi.destroy();
       shadowTrackTitle = "";
       shadowTrackArtist = "";
       render();
@@ -688,7 +691,7 @@
     });
     $("close").addEventListener("click", () => {
       stopMix(true);
-      destroyShadowPlayer();
+      shadowApi.destroy();
       try { nativePlayer()?.playVideo?.(); } catch {}
       window.clearInterval(renderTimer);
       dashboardHost.remove();
@@ -696,7 +699,7 @@
 
     const renderTimer = window.setInterval(render, 250);
     render();
-    playerLog("live-mix-dashboard-ready");
+    console.info("[YTM Crossfade] live-mix-dashboard-ready");
   }
 
 })();
