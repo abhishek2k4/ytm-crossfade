@@ -738,6 +738,9 @@
         shadowTrackArtist = next.artist || "YouTube Music queue";
         setStatus("Preparing next track automatically…");
         await shadowApi.create(next.videoId);
+        // Keep the second YTM player actively buffering/playing silently.
+        // It is rewound to 0:00 at the actual transition in startMix().
+        shadowApi.playMuted();
         shadowApi.setVolume(0);
         setStatus("Next track preloaded silently · waiting for the current track to approach its end.");
       } catch (error) {
@@ -778,7 +781,7 @@
         const ramp = (now) => {
           const p = Math.min(1, (now - start) / duration);
           shadowApi.setVolume(from * (1 - p));
-          setVolume(native, p * 100);
+          setVolume(native, nativeStartVolume * p);
           if (p < 1) requestAnimationFrame(ramp);
           else {
             shadowApi.destroy();
@@ -799,7 +802,7 @@
 
     function automaticTick() {
       render();
-      if (mixStatus === "running" || handoffBusy || autoBusy) return;
+      if (mixStatus === "running" || mixStatus === "preparing" || mixStatus === "complete" || handoffBusy || autoBusy) return;
       const { player, data, state } = currentNativeData();
       if (!player || !data || state !== 1) return;
       const currentId = data.video_id || "";
