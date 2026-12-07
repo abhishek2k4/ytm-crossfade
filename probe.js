@@ -665,6 +665,17 @@
       if (!native || !shadowApi.player) { setStatus("Both native and shadow players are required."); return; }
       if (mixStatus === "running" || mixStatus === "preparing") return;
 
+      const verifiedNext = getQueueNext(sourceTrackId);
+      if (!verifiedNext || verifiedNext.videoId !== shadowTrackId) {
+        setStatus("Queue changed before the fade · discarding the stale next-track preload.");
+        if (shadowApi.player) shadowApi.destroy();
+        shadowTrackId = "";
+        shadowTrackTitle = "";
+        shadowTrackArtist = "";
+        mixStatus = "idle";
+        return;
+      }
+
       const runId = ++mixRunId;
       mixStatus = "preparing";
       shadowApi.setVolume(0);
@@ -719,23 +730,71 @@
 
     // Automatic queue integration. Read-only access to YTM's queue store;
     // do not guess a next track when the queue cannot be inspected.
-    const getQueueNext = () => {
-      const queueEl = document.querySelector("#queue, ytmusic-player-queue");
-      const queueState = queueEl?.queue?.store?.store?.getState?.()?.queue;
-      if (!queueState || !Array.isArray(queueState.items)) return null;
-      const index = Number(queueState.selectedItemIndex);
-      if (!Number.isInteger(index) || index < 0) return null;
-      const item = queueState.items[index + 1];
+    const readQueueItem = (item, index) => {
       const renderer = item?.playlistPanelVideoRenderer ||
         item?.playlistPanelVideoWrapperRenderer?.primaryRenderer?.playlistPanelVideoRenderer;
       const videoId = item?.videoId || renderer?.videoId;
       if (!videoId) return null;
+
       return {
         videoId,
+        index,
         title: renderer?.title?.runs?.map(run => run.text).join("") ||
           renderer?.title?.simpleText || "",
         artist: renderer?.longBylineText?.runs?.map(run => run.text).join("") || ""
       };
+    };
+
+    // YTM's selected queue index can be stale during initial page hydration.
+    // Verify the selected item against the actual native track before reading
+    // index + 1. If stale, only use a unique exact match.
+    const getQueueNext = (currentVideoId) => {
+      if (!currentVideoId) return null;
+      const queueEl = document.querySelector("#queue, ytmusic-player-queue");
+      const queueState = queueEl?.queue?.store?.store?.getState?.()?.queue;
+      if (!queueState || !Array.isArray(queueState.items)) return null;
+
+      const items = queueState.items;
+      const selectedIndex = Number(queueState.selectedItemIndex);
+      let currentIndex = -1;
+
+      if (Number.isInteger(selectedIndex) && selectedIndex >= 0 &&
+          readQueueItem(items[selectedIndex], selectedIndex)?.videoId === currentVideoId) {
+        currentIndex = selectedIndex;
+      } else {
+        const matches = [];
+        for (let i = 0; i < items.length; i += 1) {
+          if (readQueueItem(items[i], i)?.videoId === currentVideoId) matches.push(i);
+        }
+        if (matches.length !== 1) return null;
+        currentIndex = matches[0];
+      }
+
+      const currentItem = readQueueItem(items[currentIndex], currentIndex);
+      const nextItem = readQueueItem(items[currentIndex + 1], currentIndex + 1);
+      if (!currentItem || currentItem.videoId !== currentVideoId || !nextItem ||
+          nextItem.videoId === currentVideoId) return null;
+
+      return { ...nextItem, currentVideoId, queueLength: items.length };
+    };
+
+    // Require the same current/next pair on three 500ms polls before preload.
+    let stableQueueKey = "";
+    let stableQueueCount = 0;
+    const getStableQueueNext = (currentVideoId) => {
+      const next = getQueueNext(currentVideoId);
+      if (!next) {
+        stableQueueKey = "";
+        stableQueueCount = 0;
+        return null;
+      }
+      const key = [currentVideoId, next.videoId, next.index, next.queueLength].join(":");
+      if (key === stableQueueKey) stableQueueCount += 1;
+      else {
+        stableQueueKey = key;
+        stableQueueCount = 1;
+      }
+      return stableQueueCount >= 3 ? next : null;
     };
 
     let autoBusy = false;
@@ -743,7 +802,11 @@
     let handoffBusy = false;
 
     async function ensureNextLoaded(next, sourceTrackId) {
-      if (!next || autoBusy || shadowApi.player?.getVideoData?.()?.video_id === next.videoId) return;
+      if (!next || autoBusy) return;
+      const verifiedNext = getQueueNext(sourceTrackId);
+      if (!verifiedNext || verifiedNext.videoId !== next.videoId ||
+          verifiedNext.index !== next.index) return;
+      if (shadowApi.player?.getVideoData?.()?.video_id === next.videoId) return;
       if (shadowTrackId === next.videoId && shadowApi.player) return;
 
       autoBusy = true;
@@ -756,8 +819,11 @@
         setStatus("Preparing next track automatically…");
         await shadowApi.create(next.videoId);
 
+        const verifiedAfterLoad = getQueueNext(sourceTrackId);
         if (loadId !== autoLoadRunId ||
-            currentNativeData().data?.video_id !== sourceTrackId) {
+            currentNativeData().data?.video_id !== sourceTrackId ||
+            !verifiedAfterLoad || verifiedAfterLoad.videoId !== next.videoId ||
+            verifiedAfterLoad.index !== next.index) {
           if (shadowApi.player) shadowApi.destroy();
           shadowTrackId = "";
           shadowTrackTitle = "";
@@ -935,6 +1001,8 @@
       shadowTrackId = "";
       shadowTrackTitle = "";
       shadowTrackArtist = "";
+      stableQueueKey = "";
+      stableQueueCount = 0;
       mixStatus = "idle";
       mixVolumeCaptured = false;
       handoffBusy = false;
@@ -950,6 +1018,8 @@
       if (currentId) {
         if (lastNativeVideoId && currentId !== lastNativeVideoId) {
           clearShadowForManualTrackChange(currentId);
+          stableQueueKey = "";
+          stableQueueCount = 0;
         }
         lastNativeVideoId = currentId;
       }
@@ -958,7 +1028,7 @@
           mixStatus === "complete" || handoffBusy || autoBusy) return;
       if (!player || !data || state !== 1) return;
 
-      const next = getQueueNext();
+      const next = getStableQueueNext(currentId);
       if (!next || next.videoId === currentId) return;
 
       if (!shadowApi.player || shadowTrackId !== next.videoId) {
