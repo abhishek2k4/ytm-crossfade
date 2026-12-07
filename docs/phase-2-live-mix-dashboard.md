@@ -31,4 +31,4 @@ Automatically detect the next track in YouTube Music's current queue, preload it
 
 ## Dashboard
 
-The dashboard displays current/native and next/shadow track titles, playback states, and live volume levels. The track input and manual buttons are hidden in automatic mode. The crossfade duration slider remains available.
+The dashboard displays current/native and next/shadow track titles, playback states, and live volume levels. It opens near the top-right, can be dragged by its header, minimised, or hidden. Click the extension toolbar icon to toggle it. During handoff, the native player seeks forward to the shadow player's current playback position; the shadow player is not rewound to the start.
