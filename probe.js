@@ -787,30 +787,48 @@
         try { native.seekTo?.(targetTime, true); } catch {}
 
         const mediaElements = Array.from(native.querySelectorAll?.("video,audio") || []);
-        const syncDeadline = Date.now() + 5000;
-        let previousTime = -1;
-        let stableSamples = 0;
-        let synced = false;
+        const readNativeTime = () => {
+          const media = mediaElements.find(element => element.readyState >= 2);
+          const mediaTime = Number(media?.currentTime);
+          return Number.isFinite(mediaTime) ? mediaTime : Number(native.getCurrentTime?.() || 0);
+        };
+        const mediaIsReady = () => mediaElements.length === 0 ||
+          mediaElements.some(media => media.readyState >= 2 && !media.seeking && !media.paused);
 
-        while (Date.now() < syncDeadline) {
-          if (currentNativeData().data?.video_id !== expectedId) break;
+        const waitForNativeSync = async (target, timeoutMs, requiredSamples) => {
+          const deadline = Date.now() + timeoutMs;
+          let previousTime = -1;
+          let stableSamples = 0;
 
-          const nativeTime = Number(native.getCurrentTime?.() || 0);
-          const mediaReady = mediaElements.length === 0 ||
-            mediaElements.some(media => media.readyState >= 2 && !media.seeking && !media.paused);
-          const nearTarget = Math.abs(nativeTime - targetTime) <= 0.8;
-          const advancing = previousTime < 0 || nativeTime > previousTime + 0.025;
+          while (Date.now() < deadline) {
+            if (currentNativeData().data?.video_id !== expectedId) return false;
+            const nativeTime = readNativeTime();
+            const nearTarget = Math.abs(nativeTime - target) <= 0.8;
+            const advancing = previousTime < 0 || nativeTime > previousTime + 0.025;
 
-          if (nearTarget && mediaReady && advancing) stableSamples += 1;
-          else stableSamples = 0;
+            if (nearTarget && mediaIsReady() && advancing) stableSamples += 1;
+            else stableSamples = 0;
 
-          if (stableSamples >= 3) {
-            synced = true;
-            break;
+            if (stableSamples >= requiredSamples) return true;
+            previousTime = nativeTime;
+            await wait(100);
           }
+          return false;
+        };
 
-          previousTime = nativeTime;
-          await wait(100);
+        let synced = await waitForNativeSync(targetTime, 5000, 3);
+
+        if (synced) {
+          // The shadow kept playing while the native player loaded. Correct
+          // any remaining drift once, close to the handoff, before opening
+          // the volume ramp.
+          const shadowNow = Number(shadow.getCurrentTime?.() || 0);
+          const nativeNow = readNativeTime();
+          if (Math.abs(shadowNow - nativeNow) > 0.35) {
+            const finalTarget = Math.max(0, shadowNow - 0.12);
+            try { native.seekTo?.(finalTarget, true); } catch {}
+            synced = await waitForNativeSync(finalTarget, 2500, 2);
+          }
         }
 
         if (!synced || currentNativeData().data?.video_id !== expectedId) {
