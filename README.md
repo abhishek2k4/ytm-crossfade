@@ -1,15 +1,15 @@
 # YTM Crossfade
 
-Experimental browser extension for investigating and prototyping crossfade playback in YouTube Music.
+Experimental browser extension for prototyping crossfade playback in YouTube Music.
 
 ## Development status
 
-The project starts with a diagnostic phase. We will first inspect YouTube Music's MediaSource and SourceBuffer behaviour before attempting independent incoming-track playback.
+- **Phase 0:** MediaSource / SourceBuffer diagnostics.
+- **Phase 1:** Verified that a second YouTube Music web player can load and play independently at a controllable volume.
+- **Phase 2:** In-page live mix dashboard and manually triggered equal-power crossfade.
 
-See the `phase-0/ytm-playback-probe` branch for the initial diagnostic extension.
+## Run
 
-## Run the diagnostic probe
+Load this directory as an unpacked extension in Chrome, open YouTube Music, and use the dashboard in the bottom-right corner. Follow the [Phase 2 test plan](docs/phase-2-live-mix-dashboard.md).
 
-Load this directory as an unpacked extension in Chrome. Follow the [Phase 0 test plan](docs/phase-0-test-plan.md) and inspect console messages prefixed with `[YTM Crossfade Probe]`.
-
-The probe is observational. It does not implement crossfade or extract audio.
+The dashboard shows the native current track and a manually loaded incoming track, including their live volume levels. It does not yet detect the YTM queue or hand the shadow player back to YTM's native playback coordinator.
