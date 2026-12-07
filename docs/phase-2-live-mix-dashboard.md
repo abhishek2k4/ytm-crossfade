@@ -27,7 +27,7 @@ Automatically detect the next track in YouTube Music's current queue, preload it
 - This version targets the explicit queue item after the selected item; automix/recommendation continuation is not included.
 - Native handoff is best-effort. If YTM does not advance to the expected video, the dashboard reports a timeout and leaves the shadow player active rather than silently destroying the audible player.
 - Autoplay restrictions, ads, unavailable tracks, repeat/shuffle behavior, and queue mutations during a fade may interrupt automation.
-- The shadow player remains actively buffered at zero volume and is rewound to 0:00 immediately before each fade. The extension does not call `nextVideo()`; it waits for YouTube Music to advance its own queue, avoiding a double-advance. If native handoff does not reach the expected track, the shadow player remains the audible source and automation pauses rather than destroying it.
+- The shadow player remains actively buffered at zero volume and is rewound to 0:00 immediately before each fade. During native handoff, the extension waits for the native media clock to reach the shadow player's live position and confirm stable playback before starting a short equal-power volume overlap. The extension does not call `nextVideo()`; it waits for YouTube Music to advance its own queue, avoiding a double-advance. If native handoff does not reach the expected track, the shadow player remains the audible source and automation pauses rather than destroying it.
 - The browser implementation has not been validated across Chrome versions or Firefox yet.
 
 ## Dashboard
