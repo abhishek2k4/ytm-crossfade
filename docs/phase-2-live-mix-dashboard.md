@@ -1,37 +1,34 @@
-# Phase 2: live mix dashboard and manual crossfade
+# Phase 2: automatic queue-driven crossfade
 
 ## Goal
 
-Add an in-page monitor that shows the native current track and a manually selected incoming track, their live player states, and their volume levels. It also provides a manual equal-power crossfade control.
+Automatically detect the next track in YouTube Music's current queue, preload it in a second muted YouTube Music player, crossfade near the end of the current track, then advance the native queue and hand playback back to YTM's native player.
 
 ## Setup
 
-1. Load this branch as an unpacked extension in Chrome.
-2. Open YouTube Music and start a track normally.
-3. The **YTM Crossfade** dashboard appears in the bottom-right corner.
+1. Reload the unpacked extension in Chrome.
+2. Hard-refresh YouTube Music.
+3. Start playback and ensure a queue is available in YouTube Music.
+4. Keep the dashboard open. No track ID or manual crossfade action is required.
 
-## Test
+## Automatic behavior
 
-1. Paste a YouTube Music watch URL or its 11-character video ID into the input.
-2. Click **Load next track (muted)**. The dashboard should populate the incoming title/artist and show its volume at 0%.
-3. Wait for the incoming player to report PLAYING.
-4. Choose a fade duration (2–12 seconds).
-5. Click **Start crossfade**. Watch the two volume bars move in opposite directions.
-6. At completion, the native player is paused and the shadow player remains playing.
-7. Click **Cancel / reset** to restore the native player's starting volume and destroy the shadow player.
+- Reads the selected queue index and the following queue item from YTM's page queue store.
+- Creates a second YTM player for that queue item and starts it muted.
+- Monitors the native player's remaining duration.
+- Starts the equal-power fade when remaining time is within the configured fade duration.
+- Advances the native YTM queue after the outgoing track has faded.
+- Waits for the native player to load the same incoming video, aligns playback time, and fades the shadow player out.
 
-## Current scope and limitations
+## Important limitations
 
-- The dashboard is an in-page UI, not a browser toolbar popup.
-- Incoming track selection is manual; queue/next-track detection is not implemented.
-- The crossfade is manual and uses equal-power volume curves.
-- At completion the shadow player keeps playing and the native player is paused. Promoting the shadow player into YouTube Music's native playback/session coordinator is **not implemented**.
-- No automatic transitions, queue integration, settings persistence, or Firefox validation yet.
-- YouTube Music's internal player factory is undocumented and may change without notice.
+- This relies on undocumented YTM DOM/store/player internals and may break when YouTube changes them.
+- Queue detection intentionally does nothing if it cannot confidently read the next queue item. It does not guess from recommendations.
+- This version targets the explicit queue item after the selected item; automix/recommendation continuation is not included.
+- Native handoff is best-effort. If YTM does not advance to the expected video, the dashboard reports a timeout and leaves the shadow player active rather than silently destroying the audible player.
+- Autoplay restrictions, ads, unavailable tracks, repeat/shuffle behavior, and queue mutations during a fade may interrupt automation.
+- The browser implementation has not been validated across Chrome versions or Firefox yet.
 
-## Expected dashboard
+## Dashboard
 
-- Current/native track title, artist, playback state and live volume.
-- Next/shadow track title, artist, playback state and live volume.
-- Manual incoming track input.
-- Crossfade duration control and start/cancel actions.
+The dashboard displays current/native and next/shadow track titles, playback states, and live volume levels. The track input and manual buttons are hidden in automatic mode. The crossfade duration slider remains available.
