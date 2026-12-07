@@ -224,4 +224,217 @@
     managedMediaSourceAvailable: typeof window.ManagedMediaSource === "function",
     sourceBufferAvailable: typeof window.SourceBuffer === "function"
   });
+
+  // Experimental Phase 1: create a second YouTube Music web player.
+  // This is opt-in and does nothing until invoked from the page console.
+  const PLAYER_PROBE_KEY = "__ytmCrossfadePlayerProbe";
+
+  if (!window[PLAYER_PROBE_KEY]) {
+    let shadowHost = null;
+    let shadowApplication = null;
+    let shadowPlayer = null;
+
+    function playerLog(event, details = {}) {
+      console.info("[YTM Crossfade Player Probe]", event, {
+        at: new Date().toISOString(),
+        ...details
+      });
+    }
+
+    function getPlayerConfig() {
+      const configs = window.ytcfg?.get?.("WEB_PLAYER_CONTEXT_CONFIGS");
+      return configs?.WEB_PLAYER_CONTEXT_CONFIG_ID_MUSIC_WATCH ?? null;
+    }
+
+    function readShadowState() {
+      if (!shadowHost || !shadowPlayer) {
+        return { created: false };
+      }
+
+      const media = Array.from(shadowHost.querySelectorAll("video, audio"));
+      let videoData = null;
+      let playerState = null;
+      let currentTime = null;
+      let duration = null;
+
+      try { videoData = shadowPlayer.getVideoData?.() ?? null; } catch {}
+      try { playerState = shadowPlayer.getPlayerState?.() ?? null; } catch {}
+      try { currentTime = shadowPlayer.getCurrentTime?.() ?? null; } catch {}
+      try { duration = shadowPlayer.getDuration?.() ?? null; } catch {}
+
+      return {
+        created: true,
+        videoData,
+        playerState,
+        currentTime,
+        duration,
+        playerMethods: [
+          "loadVideoById", "cueVideoById", "playVideo", "pauseVideo",
+          "getPlayerState", "getCurrentTime", "getDuration",
+          "mute", "unMute", "isMuted", "setVolume", "getVolume"
+        ].filter(name => typeof shadowPlayer[name] === "function"),
+        media: media.map(element => ({
+          tagName: element.tagName,
+          paused: element.paused,
+          muted: element.muted,
+          volume: element.volume,
+          currentTime: element.currentTime,
+          duration: Number.isFinite(element.duration) ? element.duration : null,
+          readyState: element.readyState,
+          networkState: element.networkState,
+          currentSrc: element.currentSrc || null
+        }))
+      };
+    }
+
+    async function createShadowPlayer(videoId) {
+      if (shadowApplication) {
+        throw new Error("A shadow player already exists. Call destroy() before creating another.");
+      }
+      if (typeof videoId !== "string" || !videoId.trim()) {
+        throw new Error("Pass a valid YouTube video ID.");
+      }
+
+      const create = window.yt?.player?.Application?.create;
+      const playerConfig = getPlayerConfig();
+      if (typeof create !== "function" || !playerConfig) {
+        throw new Error("YouTube Music player factory or Music player config is unavailable.");
+      }
+      if (!document.body) {
+        throw new Error("document.body is not ready. Try again after YouTube Music finishes loading.");
+      }
+
+      shadowHost = document.createElement("div");
+      shadowHost.id = "ytm-crossfade-shadow-probe";
+      shadowHost.setAttribute("aria-hidden", "true");
+      shadowHost.style.cssText = [
+        "position:fixed",
+        "left:-10000px",
+        "top:0",
+        "width:320px",
+        "height:180px",
+        "opacity:0",
+        "pointer-events:none",
+        "z-index:-1"
+      ].join(";");
+
+      document.body.appendChild(shadowHost);
+
+      try {
+        shadowApplication = create(
+          shadowHost,
+          { args: { autoplay: "0", mute: "1", controls: "0" } },
+          playerConfig
+        );
+
+        const deadline = Date.now() + 10000;
+        while (Date.now() < deadline) {
+          shadowPlayer = shadowHost.querySelector("#movie_player");
+          if (shadowPlayer) break;
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+
+        if (!shadowPlayer) {
+          throw new Error("Player factory returned, but #movie_player did not appear within 10 seconds.");
+        }
+
+        try { shadowPlayer.mute?.(); } catch {}
+        try { shadowPlayer.setVolume?.(0); } catch {}
+
+        const media = shadowHost.querySelectorAll("video, audio");
+        media.forEach(element => {
+          element.muted = true;
+          element.volume = 0;
+        });
+
+        shadowPlayer.loadVideoById(videoId.trim());
+
+        playerLog("shadow-player-created-and-load-requested", {
+          videoId: videoId.trim(),
+          state: readShadowState()
+        });
+
+        return readShadowState();
+      } catch (error) {
+        playerLog("shadow-player-create-failed", { error: String(error) });
+        destroyShadowPlayer();
+        throw error;
+      }
+    }
+
+    function playShadowMuted() {
+      if (!shadowPlayer) throw new Error("Create a shadow player first.");
+      try { shadowPlayer.mute?.(); } catch {}
+      try { shadowPlayer.setVolume?.(0); } catch {}
+      shadowHost.querySelectorAll("video, audio").forEach(element => {
+        element.muted = true;
+        element.volume = 0;
+      });
+      shadowPlayer.playVideo?.();
+      playerLog("shadow-play-requested-muted", { state: readShadowState() });
+      return readShadowState();
+    }
+
+    function setShadowVolume(volume) {
+      if (!shadowPlayer) throw new Error("Create a shadow player first.");
+      const nextVolume = Math.max(0, Math.min(100, Number(volume)));
+      if (!Number.isFinite(nextVolume)) throw new Error("Volume must be a number from 0 to 100.");
+
+      if (nextVolume === 0) {
+        try { shadowPlayer.mute?.(); } catch {}
+      } else {
+        try { shadowPlayer.unMute?.(); } catch {}
+      }
+      try { shadowPlayer.setVolume?.(nextVolume); } catch {}
+      shadowHost.querySelectorAll("video, audio").forEach(element => {
+        element.volume = nextVolume / 100;
+        element.muted = nextVolume === 0;
+      });
+
+      playerLog("shadow-volume-set", { volume: nextVolume, state: readShadowState() });
+      return readShadowState();
+    }
+
+    function pauseShadowPlayer() {
+      if (!shadowPlayer) return false;
+      try { shadowPlayer.pauseVideo?.(); } catch {}
+      shadowHost?.querySelectorAll("video, audio").forEach(element => element.pause());
+      playerLog("shadow-paused", { state: readShadowState() });
+      return true;
+    }
+
+    function destroyShadowPlayer() {
+      pauseShadowPlayer();
+      try { shadowApplication?.dispose?.(); } catch (error) {
+        playerLog("shadow-dispose-failed", { error: String(error) });
+      }
+      shadowHost?.remove();
+      shadowHost = null;
+      shadowApplication = null;
+      shadowPlayer = null;
+      playerLog("shadow-player-destroyed");
+      return true;
+    }
+
+    window[PLAYER_PROBE_KEY] = Object.freeze({
+      create: createShadowPlayer,
+      state: readShadowState,
+      playMuted: playShadowMuted,
+      setVolume: setShadowVolume,
+      pause: pauseShadowPlayer,
+      destroy: destroyShadowPlayer
+    });
+
+    playerLog("api-ready", {
+      usage: [
+        'await window.__ytmCrossfadePlayerProbe.create("VIDEO_ID")',
+        "window.__ytmCrossfadePlayerProbe.state()",
+        "window.__ytmCrossfadePlayerProbe.playMuted()",
+        "window.__ytmCrossfadePlayerProbe.setVolume(20)",
+        "window.__ytmCrossfadePlayerProbe.pause()",
+        "window.__ytmCrossfadePlayerProbe.destroy()"
+      ]
+    });
+  }
+
 })();
