@@ -458,7 +458,7 @@
 
     const dashboardHost = document.createElement("div");
     dashboardHost.id = "ytm-crossfade-dashboard-host";
-    dashboardHost.style.cssText = "position:fixed;right:20px;bottom:20px;z-index:2147483647;";
+    dashboardHost.style.cssText = "position:fixed;right:20px;top:18px;z-index:2147483647;";
     const dashboardRoot = document.documentElement || document.body;
     if (dashboardRoot) dashboardRoot.appendChild(dashboardHost);
     else document.addEventListener("DOMContentLoaded", () => (document.body || document.documentElement).appendChild(dashboardHost), { once: true });
@@ -470,7 +470,11 @@
     style.textContent = `
       * { box-sizing: border-box; }
       .panel { width:340px; color:#f4f4f5; background:#18181b; border:1px solid #3f3f46; border-radius:14px; box-shadow:0 16px 48px #0008; font:13px/1.4 system-ui,sans-serif; overflow:hidden; }
-      header { display:flex; align-items:center; justify-content:space-between; padding:12px 14px; background:#202024; border-bottom:1px solid #3f3f46; }
+      header { display:flex; align-items:center; justify-content:space-between; padding:12px 14px; background:#202024; border-bottom:1px solid #3f3f46; cursor:move; user-select:none; touch-action:none; }
+      .header-actions { display:flex; align-items:center; gap:5px; }
+      .minimize { border:0; padding:2px 7px; background:transparent; color:#a1a1aa; font-size:17px; }
+      .panel.minimized .body { display:none; }
+      .panel.minimized header { border-bottom:0; }
       header strong { font-size:14px; letter-spacing:.2px; }
       .tag { color:#a1a1aa; font-size:10px; text-transform:uppercase; letter-spacing:1px; }
       .body { padding:13px; display:grid; gap:12px; }
@@ -528,7 +532,11 @@
     const header = make("header");
     const heading = make("div");
     append(heading, make("strong", {}, "YTM Crossfade"), make("div", { class: "tag" }, "Live mix monitor · phase 2"));
-    append(header, heading, make("button", { class: "close", id: "close", title: "Close" }, "×"));
+    const headerActions = make("div", { class: "header-actions" });
+    append(headerActions,
+      make("button", { class: "minimize", id: "minimize", title: "Minimize" }, "−"),
+      make("button", { class: "close", id: "close", title: "Hide dashboard" }, "×"));
+    append(header, heading, headerActions);
     const body = make("div", { class: "body" });
     append(body,
       trackCard("01", "Current / native", "current-title", "Waiting for YouTube Music…", "current-state", "current-artist", "Native player", "current", "—"),
@@ -748,8 +756,10 @@
         }
         const shadow = shadowApi.player;
         if (!shadow) return;
-        const nativeTime = Number(native.getCurrentTime?.() || 0);
-        try { shadow.seekTo?.(nativeTime, true); } catch {}
+        // Shadow has been playing throughout the fade. Seek the newly advanced
+        // native player FORWARD to that position; never rewind the shadow to 0.
+        const shadowTime = Number(shadow.getCurrentTime?.() || 0);
+        try { native.seekTo?.(shadowTime, true); } catch {}
         const from = 100;
         const start = performance.now();
         const duration = 900;
@@ -814,12 +824,45 @@
     $("duration").addEventListener("input", () => {
       $("duration-label").textContent = Number($("duration").value).toFixed(1) + " sec";
     });
-    $("close").addEventListener("click", () => {
-      stopMix(true);
-      shadowApi.destroy();
-      try { nativePlayer()?.playVideo?.(); } catch {}
-      window.clearInterval(renderTimer);
-      dashboardHost.remove();
+    let minimized = false;
+    $("minimize").addEventListener("click", (event) => {
+      event.stopPropagation();
+      minimized = !minimized;
+      panel.classList.toggle("minimized", minimized);
+      $("minimize").textContent = minimized ? "+" : "−";
+      $("minimize").title = minimized ? "Expand" : "Minimize";
+    });
+    $("close").addEventListener("click", (event) => {
+      event.stopPropagation();
+      dashboardHost.style.display = "none";
+    });
+
+    // Drag the panel by its header; buttons remain clickable.
+    let dragState = null;
+    header.addEventListener("pointerdown", (event) => {
+      if (event.target.closest("button")) return;
+      const rect = dashboardHost.getBoundingClientRect();
+      dragState = { x: event.clientX, y: event.clientY, left: rect.left, top: rect.top };
+      header.setPointerCapture(event.pointerId);
+    });
+    header.addEventListener("pointermove", (event) => {
+      if (!dragState) return;
+      const left = Math.max(0, Math.min(window.innerWidth - dashboardHost.offsetWidth,
+        dragState.left + event.clientX - dragState.x));
+      const top = Math.max(0, Math.min(window.innerHeight - 42,
+        dragState.top + event.clientY - dragState.y));
+      dashboardHost.style.left = left + "px";
+      dashboardHost.style.top = top + "px";
+      dashboardHost.style.right = "auto";
+    });
+    const stopDragging = () => { dragState = null; };
+    header.addEventListener("pointerup", stopDragging);
+    header.addEventListener("pointercancel", stopDragging);
+
+    // Toolbar button messages arrive through the isolated-world bridge.
+    window.addEventListener("message", (event) => {
+      if (event.source !== window || event.data?.type !== "YTM_CROSSFADE_TOGGLE") return;
+      dashboardHost.style.display = dashboardHost.style.display === "none" ? "" : "none";
     });
 
     // The dashboard is now a monitor; queue discovery and fades run automatically.
