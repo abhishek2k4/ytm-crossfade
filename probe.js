@@ -437,4 +437,236 @@
     });
   }
 
+  // Phase 2: an in-page live mix dashboard. It is deliberately manual:
+  // it never changes either player's volume until the user starts a crossfade.
+  const DASHBOARD_KEY = "__ytmCrossfadeDashboardInstalled";
+  if (!window[DASHBOARD_KEY]) {
+    window[DASHBOARD_KEY] = true;
+
+    let mixFrame = 0;
+    let mixStart = 0;
+    let mixDuration = 5000;
+    let nativeStartVolume = 100;
+    let shadowStartVolume = 0;
+    let mixStatus = "idle";
+    let shadowTrackId = "";
+    let shadowTrackTitle = "";
+    let shadowTrackArtist = "";
+
+    const dashboardHost = document.createElement("div");
+    dashboardHost.id = "ytm-crossfade-dashboard-host";
+    dashboardHost.style.cssText = "position:fixed;right:20px;bottom:20px;z-index:2147483647;";
+    (document.documentElement || document.body).appendChild(dashboardHost);
+    const dashboard = dashboardHost.attachShadow({ mode: "open" });
+
+    dashboard.innerHTML = `
+      <style>
+        * { box-sizing: border-box; }
+        .panel { width: 340px; color:#f4f4f5; background:#18181b; border:1px solid #3f3f46;
+          border-radius:14px; box-shadow:0 16px 48px #0008; font:13px/1.4 system-ui,sans-serif; overflow:hidden; }
+        header { display:flex; align-items:center; justify-content:space-between; padding:12px 14px;
+          background:#202024; border-bottom:1px solid #3f3f46; }
+        header strong { font-size:14px; letter-spacing:.2px; }
+        .tag { color:#a1a1aa; font-size:10px; text-transform:uppercase; letter-spacing:1px; }
+        .body { padding:13px; display:grid; gap:12px; }
+        .track { padding:10px; border:1px solid #3f3f46; border-radius:10px; background:#222226; }
+        .track-top { display:flex; justify-content:space-between; gap:8px; margin-bottom:5px; }
+        .track-name { font-weight:650; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .muted { color:#a1a1aa; font-size:11px; }
+        .volume-row { display:flex; align-items:center; gap:8px; margin-top:9px; }
+        .bar { height:6px; background:#3f3f46; border-radius:9px; flex:1; overflow:hidden; }
+        .fill { height:100%; width:0%; background:#a3e635; transition:width .12s linear; }
+        .volume { width:34px; text-align:right; font-variant-numeric:tabular-nums; color:#d4d4d8; }
+        input { width:100%; min-width:0; color:#f4f4f5; background:#09090b; border:1px solid #52525b;
+          border-radius:8px; padding:9px; outline:none; }
+        input:focus { border-color:#a3e635; }
+        button { cursor:pointer; border:1px solid #52525b; border-radius:8px; padding:8px 10px;
+          color:#f4f4f5; background:#303036; font-weight:600; }
+        button.primary { background:#a3e635; border-color:#a3e635; color:#18181b; }
+        button:disabled { opacity:.4; cursor:not-allowed; }
+        .controls { display:grid; grid-template-columns:1fr 1fr; gap:7px; }
+        .controls .wide { grid-column:1 / -1; }
+        .duration { display:flex; align-items:center; justify-content:space-between; color:#a1a1aa; }
+        input[type=range] { padding:0; accent-color:#a3e635; }
+        .status { color:#a1a1aa; font-size:11px; min-height:16px; }
+        .close { border:0; padding:2px 5px; background:transparent; color:#a1a1aa; font-size:18px; }
+        .hint { color:#a1a1aa; font-size:10px; }
+      </style>
+      <section class="panel">
+        <header><div><strong>YTM Crossfade</strong><div class="tag">Live mix monitor · phase 2</div></div><button class="close" id="close" title="Close">×</button></header>
+        <div class="body">
+          <div class="track">
+            <div class="tag">01 · Current / native</div>
+            <div class="track-top"><div class="track-name" id="current-title">Waiting for YouTube Music…</div><span class="muted" id="current-state">—</span></div>
+            <div class="muted" id="current-artist">Native player</div>
+            <div class="volume-row"><div class="bar"><div class="fill" id="current-bar"></div></div><div class="volume" id="current-volume">—</div></div>
+          </div>
+          <div class="track">
+            <div class="tag">02 · Next / shadow</div>
+            <div class="track-top"><div class="track-name" id="next-title">No next track loaded</div><span class="muted" id="next-state">—</span></div>
+            <div class="muted" id="next-artist">Paste a YTM video ID or URL below</div>
+            <div class="volume-row"><div class="bar"><div class="fill" id="next-bar"></div></div><div class="volume" id="next-volume">0%</div></div>
+          </div>
+          <input id="video-id" spellcheck="false" placeholder="YouTube Music URL or video ID" />
+          <div class="controls">
+            <button class="wide" id="load">Load next track (muted)</button>
+            <button class="primary" id="crossfade" disabled>Start crossfade</button>
+            <button id="cancel" disabled>Cancel / reset</button>
+          </div>
+          <div class="duration"><label for="duration">Crossfade duration</label><span id="duration-label">5.0 sec</span></div>
+          <input id="duration" type="range" min="2" max="12" step="1" value="5" />
+          <div class="status" id="status">Ready · native playback is untouched until you start a crossfade.</div>
+          <div class="hint">Manual test only. No automatic queue detection or native-player handoff yet.</div>
+        </div>
+      </section>`;
+
+    const $ = (id) => dashboard.getElementById(id);
+    const nativePlayer = () => document.querySelector("ytmusic-player #movie_player, #movie_player");
+    const clamp = (n) => Math.max(0, Math.min(100, Number(n) || 0));
+    const readVolume = (player) => {
+      try { return clamp(player?.getVolume?.() ?? 0); } catch { return 0; }
+    };
+    const setVolume = (player, value) => {
+      if (!player) return;
+      const v = clamp(value);
+      try { if (v === 0) player.mute?.(); else player.unMute?.(); } catch {}
+      try { player.setVolume?.(v); } catch {}
+      const media = player.querySelectorAll?.("video,audio") || [];
+      media.forEach(el => { el.volume = v / 100; el.muted = v === 0; });
+    };
+    const videoIdFromInput = (value) => {
+      const raw = String(value || "").trim();
+      if (!raw) return "";
+      try {
+        const url = new URL(raw);
+        if (url.hostname.endsWith("youtube.com")) return url.searchParams.get("v") || "";
+        if (url.hostname === "youtu.be") return url.pathname.slice(1);
+      } catch {}
+      return /^[a-zA-Z0-9_-]{11}$/.test(raw) ? raw : "";
+    };
+    const setStatus = (message) => { $("status").textContent = message; };
+
+    function currentNativeData() {
+      const player = nativePlayer();
+      let data = null, state = null;
+      try { data = player?.getVideoData?.() || null; } catch {}
+      try { state = player?.getPlayerState?.(); } catch {}
+      return { player, data, state };
+    }
+
+    function stopMix(restore = true) {
+      if (mixFrame) cancelAnimationFrame(mixFrame);
+      mixFrame = 0;
+      if (restore) {
+        const native = nativePlayer();
+        setVolume(native, nativeStartVolume);
+        if (shadowPlayer) setVolume(shadowPlayer, 0);
+      }
+      mixStatus = "idle";
+      $("crossfade").disabled = !shadowPlayer;
+      $("cancel").disabled = !shadowPlayer;
+      setStatus(restore ? "Crossfade cancelled · original volumes restored." : "Crossfade finished.");
+    }
+
+    function render() {
+      const { player, data, state } = currentNativeData();
+      const nativeVolume = readVolume(player);
+      const shadowVolume = shadowPlayer ? readVolume(shadowPlayer) : 0;
+      $("current-title").textContent = data?.title || "No track detected";
+      $("current-artist").textContent = data?.author || "Native YouTube Music player";
+      $("current-state").textContent = state === 1 ? "PLAYING" : state === 3 ? "BUFFERING" : state === 2 ? "PAUSED" : "IDLE";
+      $("current-bar").style.width = nativeVolume + "%";
+      $("current-volume").textContent = Math.round(nativeVolume) + "%";
+      $("next-title").textContent = shadowTrackTitle || "No next track loaded";
+      $("next-artist").textContent = shadowTrackArtist || "Paste a YTM video ID or URL below";
+      $("next-state").textContent = shadowPlayer ? (shadowPlayer.getPlayerState?.() === 1 ? "PLAYING" : "READY") : "—";
+      $("next-bar").style.width = shadowVolume + "%";
+      $("next-volume").textContent = Math.round(shadowVolume) + "%";
+      $("crossfade").disabled = !shadowPlayer || mixStatus === "running";
+      $("cancel").disabled = !shadowPlayer;
+      if (mixStatus === "running") $("status").textContent = "Crossfading…";
+    }
+
+    async function loadNext() {
+      const id = videoIdFromInput($("video-id").value);
+      if (!id) { setStatus("Enter a valid 11-character video ID or YouTube URL."); return; }
+      try {
+        if (shadowApplication) destroyShadowPlayer();
+        shadowTrackId = id;
+        shadowTrackTitle = "";
+        shadowTrackArtist = "";
+        setStatus("Creating shadow player and loading track…");
+        await createShadowPlayer(id);
+        playShadowMuted();
+        const data = shadowPlayer?.getVideoData?.() || {};
+        shadowTrackTitle = data.title || id;
+        shadowTrackArtist = data.author || "YouTube Music";
+        setVolume(shadowPlayer, 0);
+        setStatus("Next track loaded and playing silently. Start the crossfade when ready.");
+        render();
+      } catch (error) {
+        setStatus("Could not load next track: " + (error?.message || String(error)));
+      }
+    }
+
+    function startMix() {
+      const native = nativePlayer();
+      if (!native || !shadowPlayer) { setStatus("Both native and shadow players are required."); return; }
+      if (shadowPlayer.getPlayerState?.() !== 1) {
+        setStatus("The next track is not playing yet. Load it and wait for playback to start.");
+        return;
+      }
+      nativeStartVolume = readVolume(native);
+      if (nativeStartVolume <= 0) nativeStartVolume = 100;
+      shadowStartVolume = readVolume(shadowPlayer);
+      mixDuration = Number($("duration").value) * 1000;
+      mixStart = performance.now();
+      mixStatus = "running";
+      $("crossfade").disabled = true;
+      $("cancel").disabled = false;
+      setStatus("Crossfading…");
+      const tick = (now) => {
+        const progress = Math.min(1, (now - mixStart) / mixDuration);
+        // Equal-power curves sound smoother than linear amplitude ramps.
+        const outgoing = Math.cos(progress * Math.PI / 2) * nativeStartVolume;
+        const incoming = Math.sin(progress * Math.PI / 2) * 100;
+        setVolume(native, outgoing);
+        setVolume(shadowPlayer, incoming);
+        render();
+        if (progress < 1 && mixStatus === "running") {
+          mixFrame = requestAnimationFrame(tick);
+        } else if (mixStatus === "running") {
+          mixFrame = 0;
+          mixStatus = "complete";
+          try { native.pauseVideo?.(); } catch {}
+          setStatus("Mix complete · shadow track is now playing. Native handoff is not implemented.");
+          $("crossfade").disabled = true;
+        }
+      };
+      mixFrame = requestAnimationFrame(tick);
+    }
+
+    $("load").addEventListener("click", loadNext);
+    $("crossfade").addEventListener("click", startMix);
+    $("cancel").addEventListener("click", () => {
+      stopMix(true);
+      if (shadowPlayer) destroyShadowPlayer();
+      shadowTrackTitle = "";
+      shadowTrackArtist = "";
+      render();
+    });
+    $("duration").addEventListener("input", () => {
+      $("duration-label").textContent = Number($("duration").value).toFixed(1) + " sec";
+    });
+    $("close").addEventListener("click", () => {
+      if (mixStatus === "running") stopMix(true);
+      dashboardHost.remove();
+      window[DASHBOARD_KEY] = false;
+    });
+
+    window.setInterval(render, 250);
+    render();
+    playerLog("live-mix-dashboard-ready");
+  }
+
 })();
