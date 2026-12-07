@@ -10,6 +10,6 @@ Experimental browser extension for prototyping crossfade playback in YouTube Mus
 
 ## Run
 
-Load this directory as an unpacked extension in Chrome, open YouTube Music, and use the dashboard in the bottom-right corner. Follow the [Phase 2 test plan](docs/phase-2-live-mix-dashboard.md).
+Load this directory as an unpacked extension in Chrome, open YouTube Music, and use the dashboard near the top-right corner, or toggle it from the extension toolbar icon. Follow the [Phase 2 test plan](docs/phase-2-live-mix-dashboard.md).
 
 The dashboard monitors the native current track and automatically reads the next item from YouTube Music's queue. It preloads the next track silently, starts an equal-power fade near the end of the current track, advances YTM's queue, and attempts to hand playback back to the native player. This depends on undocumented YouTube Music internals and needs browser validation.
