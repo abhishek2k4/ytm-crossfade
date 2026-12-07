@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "YTM Crossfade Lab",
+  "version": "0.1.0",
+  "description": "Inspects YouTube Music media buffering behaviour for crossfade research.",
+  "permissions": [],
+  "host_permissions": [
+    "https://music.youtube.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://music.youtube.com/*"
+      ],
+      "js": [
+        "probe.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}
