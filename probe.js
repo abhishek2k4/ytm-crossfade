@@ -454,6 +454,10 @@
     let nativeStartVolume = 100;
     let shadowStartVolume = 0;
     let mixStatus = "idle";
+    let mixVolumeCaptured = false;
+    let mixRunId = 0;
+    let handoffRunId = 0;
+    let autoLoadRunId = 0;
     let shadowTrackId = "";
     let shadowTrackTitle = "";
     let shadowTrackArtist = "";
@@ -594,13 +598,17 @@
     }
 
     function stopMix(restore = true) {
+      mixRunId += 1;
+      handoffRunId += 1;
       if (mixFrame) cancelAnimationFrame(mixFrame);
       mixFrame = 0;
-      if (restore) {
+      if (restore && mixVolumeCaptured) {
         const native = nativePlayer();
         setVolume(native, nativeStartVolume);
         if (shadowApi.player) shadowApi.setVolume(0);
       }
+      mixVolumeCaptured = false;
+      handoffBusy = false;
       mixStatus = "idle";
       $("crossfade").disabled = !shadowApi.player;
       $("cancel").disabled = !shadowApi.player;
@@ -624,7 +632,7 @@
       $("next-state").textContent = shadowApi.player ? (shadowApi.player.getPlayerState?.() === 1 ? "PLAYING" : "READY") : "—";
       $("next-bar").style.width = shadowVolume + "%";
       $("next-volume").textContent = Math.round(shadowVolume) + "%";
-      $("crossfade").disabled = !shadowApi.player || mixStatus === "running";
+      $("crossfade").disabled = !shadowApi.player || mixStatus === "running" || mixStatus === "preparing" || mixStatus === "complete";
       $("cancel").disabled = !shadowApi.player;
       if (mixStatus === "running") $("status").textContent = "Crossfading…";
     }
@@ -653,47 +661,54 @@
 
     async function startMix() {
       const native = nativePlayer();
+      const sourceTrackId = currentNativeData().data?.video_id || "";
       if (!native || !shadowApi.player) { setStatus("Both native and shadow players are required."); return; }
       if (mixStatus === "running" || mixStatus === "preparing") return;
+
+      const runId = ++mixRunId;
       mixStatus = "preparing";
-      // The shadow player has been preloaded silently. Rewind it at the last
-      // possible moment, then let it continue playing through the fade.
       shadowApi.setVolume(0);
       try { shadowApi.player.seekTo?.(0, true); } catch {}
       shadowApi.playMuted();
+
       const readyDeadline = Date.now() + 8000;
-      while (Date.now() < readyDeadline && shadowApi.player?.getPlayerState?.() !== 1) {
+      while (Date.now() < readyDeadline &&
+             runId === mixRunId &&
+             currentNativeData().data?.video_id === sourceTrackId &&
+             shadowApi.player?.getPlayerState?.() !== 1) {
         await new Promise(resolve => setTimeout(resolve, 100));
       }
+
+      if (runId !== mixRunId || currentNativeData().data?.video_id !== sourceTrackId) return;
       if (!shadowApi.player || shadowApi.player.getPlayerState?.() !== 1) {
         mixStatus = "idle";
         setStatus("Incoming track did not start. Crossfade was skipped.");
         return;
       }
+
       nativeStartVolume = readVolume(native);
-      shadowStartVolume = readVolume(shadowApi.player);
+      mixVolumeCaptured = true;
       mixDuration = Number($("duration").value) * 1000;
       mixStart = performance.now();
       mixStatus = "running";
       $("crossfade").disabled = true;
       $("cancel").disabled = false;
       setStatus("Crossfading…");
+
       const tick = (now) => {
+        if (runId !== mixRunId || mixStatus !== "running") return;
         const progress = Math.min(1, (now - mixStart) / mixDuration);
-        // Equal-power curves sound smoother than linear amplitude ramps.
         const outgoing = Math.cos(progress * Math.PI / 2) * nativeStartVolume;
-        const incoming = Math.sin(progress * Math.PI / 2) * 100;
+        const incoming = Math.sin(progress * Math.PI / 2) * nativeStartVolume;
         setVolume(native, outgoing);
         shadowApi.setVolume(incoming);
         render();
-        if (progress < 1 && mixStatus === "running") {
+
+        if (progress < 1) {
           mixFrame = requestAnimationFrame(tick);
-        } else if (mixStatus === "running") {
+        } else {
           mixFrame = 0;
           mixStatus = "complete";
-          // Let YouTube Music advance its own queue naturally. Calling
-          // nextVideo() here can skip the intended incoming track if YTM has
-          // already advanced on its own.
           setVolume(native, 0);
           handoffToNative(shadowTrackId);
         }
@@ -727,10 +742,12 @@
     let lastNativeVideoId = "";
     let handoffBusy = false;
 
-    async function ensureNextLoaded(next) {
+    async function ensureNextLoaded(next, sourceTrackId) {
       if (!next || autoBusy || shadowApi.player?.getVideoData?.()?.video_id === next.videoId) return;
       if (shadowTrackId === next.videoId && shadowApi.player) return;
+
       autoBusy = true;
+      const loadId = ++autoLoadRunId;
       try {
         if (shadowApi.application) shadowApi.destroy();
         shadowTrackId = next.videoId;
@@ -738,13 +755,23 @@
         shadowTrackArtist = next.artist || "YouTube Music queue";
         setStatus("Preparing next track automatically…");
         await shadowApi.create(next.videoId);
-        // Keep the second YTM player actively buffering/playing silently.
-        // It is rewound to 0:00 at the actual transition in startMix().
+
+        if (loadId !== autoLoadRunId ||
+            currentNativeData().data?.video_id !== sourceTrackId) {
+          if (shadowApi.player) shadowApi.destroy();
+          shadowTrackId = "";
+          shadowTrackTitle = "";
+          shadowTrackArtist = "";
+          return;
+        }
+
         shadowApi.playMuted();
         shadowApi.setVolume(0);
         setStatus("Next track preloaded silently · waiting for the current track to approach its end.");
       } catch (error) {
-        setStatus("Automatic preload failed: " + (error?.message || String(error)));
+        if (loadId === autoLoadRunId) {
+          setStatus("Automatic preload failed: " + (error?.message || String(error)));
+        }
       } finally {
         autoBusy = false;
       }
@@ -753,6 +780,7 @@
     async function handoffToNative(expectedId) {
       if (handoffBusy) return;
       handoffBusy = true;
+      const handoffId = ++handoffRunId;
 
       const native = nativePlayer();
       const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -761,12 +789,13 @@
       try {
         // First wait for YTM to switch its native player to the expected item.
         const trackDeadline = Date.now() + 12000;
-        while (Date.now() < trackDeadline) {
+        while (Date.now() < trackDeadline && handoffId === handoffRunId) {
           const { data, state } = currentNativeData();
           if (data?.video_id === expectedId && state === 1) break;
           await wait(100);
         }
 
+        if (handoffId !== handoffRunId) return;
         if (currentNativeData().data?.video_id !== expectedId) {
           setStatus("YTM has not advanced to the expected next track yet. Keeping the incoming track active.");
           handoffBusy = false;
@@ -800,7 +829,7 @@
           let previousTime = -1;
           let stableSamples = 0;
 
-          while (Date.now() < deadline) {
+          while (Date.now() < deadline && handoffId === handoffRunId) {
             if (currentNativeData().data?.video_id !== expectedId) return false;
             const nativeTime = readNativeTime();
             const nearTarget = Math.abs(nativeTime - target) <= 0.8;
@@ -831,6 +860,7 @@
           }
         }
 
+        if (handoffId !== handoffRunId) return;
         if (!synced || currentNativeData().data?.video_id !== expectedId) {
           setStatus("Native player is still syncing · keeping the incoming track active.");
           handoffBusy = false;
@@ -844,11 +874,12 @@
         rampStarted = true;
 
         const ramp = (now) => {
+          if (handoffId !== handoffRunId) return;
           const progress = Math.min(1, (now - startedAt) / duration);
           const outgoingGain = Math.cos(progress * Math.PI / 2);
           const incomingGain = Math.sin(progress * Math.PI / 2);
 
-          shadowApi.setVolume(100 * outgoingGain);
+          shadowApi.setVolume(nativeStartVolume * outgoingGain);
           setVolume(native, nativeStartVolume * incomingGain);
 
           if (progress < 1) {
@@ -859,6 +890,7 @@
             shadowTrackTitle = "";
             shadowTrackArtist = "";
             mixStatus = "idle";
+            mixVolumeCaptured = false;
             handoffBusy = false;
             setStatus("Automatic crossfade complete · native YouTube Music playback restored.");
           }
@@ -874,34 +906,59 @@
       }
     }
 
+    function clearShadowForManualTrackChange(currentId) {
+      const expectedHandoff = (mixStatus === "complete" || handoffBusy) &&
+        currentId === shadowTrackId;
+      if (expectedHandoff) return;
+
+      mixRunId += 1;
+      handoffRunId += 1;
+      autoLoadRunId += 1;
+      if (mixFrame) cancelAnimationFrame(mixFrame);
+      mixFrame = 0;
+
+      if (mixVolumeCaptured) setVolume(nativePlayer(), nativeStartVolume);
+      if (shadowApi.player) shadowApi.destroy();
+
+      shadowTrackId = "";
+      shadowTrackTitle = "";
+      shadowTrackArtist = "";
+      mixStatus = "idle";
+      mixVolumeCaptured = false;
+      handoffBusy = false;
+      setStatus("Track changed manually · cleared the previous shadow player.");
+    }
+
     function automaticTick() {
       render();
-      if (mixStatus === "running" || mixStatus === "preparing" || mixStatus === "complete" || handoffBusy || autoBusy) return;
       const { player, data, state } = currentNativeData();
-      if (!player || !data || state !== 1) return;
-      const currentId = data.video_id || "";
-      if (lastNativeVideoId && currentId !== lastNativeVideoId) {
-        // If YTM has naturally advanced to the shadow track, handoff owns it.
-        // Otherwise this was an external skip/queue change: discard stale preload.
-        const shadowId = shadowApi.player?.getVideoData?.()?.video_id || "";
-        if (shadowApi.player && currentId !== shadowId && !handoffBusy) {
-          shadowApi.destroy();
-          shadowTrackId = "";
-          shadowTrackTitle = "";
-          shadowTrackArtist = "";
+      const currentId = data?.video_id || "";
+
+      // Detect manual track changes before busy-state returns.
+      if (currentId) {
+        if (lastNativeVideoId && currentId !== lastNativeVideoId) {
+          clearShadowForManualTrackChange(currentId);
         }
+        lastNativeVideoId = currentId;
       }
-      lastNativeVideoId = currentId;
+
+      if (mixStatus === "running" || mixStatus === "preparing" ||
+          mixStatus === "complete" || handoffBusy || autoBusy) return;
+      if (!player || !data || state !== 1) return;
+
       const next = getQueueNext();
       if (!next || next.videoId === currentId) return;
+
       if (!shadowApi.player || shadowTrackId !== next.videoId) {
-        ensureNextLoaded(next);
+        ensureNextLoaded(next, currentId);
         return;
       }
+
       const currentTime = Number(player.getCurrentTime?.() || 0);
       const duration = Number(player.getDuration?.() || 0);
       const remaining = duration - currentTime;
-      if (Number.isFinite(remaining) && remaining > 0 && remaining <= Number($("duration").value) + 0.75) {
+      if (Number.isFinite(remaining) && remaining > 0 &&
+          remaining <= Number($("duration").value) + 0.75) {
         startMix();
       }
     }
