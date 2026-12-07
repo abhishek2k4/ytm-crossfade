@@ -347,12 +347,9 @@
           element.volume = 0;
         });
 
-        // Keep the known-working loadVideoById path. cueVideoById can
-        // interfere with YTM's internal queue semantics in this embedded player.
-        // Immediately pause the shadow player so its clock cannot run ahead.
+        // Start the second player muted so it can fully load and buffer.
+        // Its clock is reset to 0:00 immediately before the actual crossfade.
         shadowPlayer.loadVideoById(videoId.trim());
-        try { shadowPlayer.pauseVideo?.(); } catch {}
-        try { shadowPlayer.seekTo?.(0, true); } catch {}
 
         playerLog("shadow-player-created-and-load-requested", {
           videoId: videoId.trim(),
@@ -657,9 +654,10 @@
     async function startMix() {
       const native = nativePlayer();
       if (!native || !shadowApi.player) { setStatus("Both native and shadow players are required."); return; }
-      if (mixStatus === "running") return;
-      // Start the already-loaded, paused shadow track from exactly 0:00
-      // only when the fade is due. Do not use cueVideoById here.
+      if (mixStatus === "running" || mixStatus === "preparing") return;
+      mixStatus = "preparing";
+      // The shadow player has been preloaded silently. Rewind it at the last
+      // possible moment, then let it continue playing through the fade.
       shadowApi.setVolume(0);
       try { shadowApi.player.seekTo?.(0, true); } catch {}
       shadowApi.playMuted();
@@ -668,6 +666,7 @@
         await new Promise(resolve => setTimeout(resolve, 100));
       }
       if (!shadowApi.player || shadowApi.player.getPlayerState?.() !== 1) {
+        mixStatus = "idle";
         setStatus("Incoming track did not start. Crossfade was skipped.");
         return;
       }
@@ -692,14 +691,10 @@
         } else if (mixStatus === "running") {
           mixFrame = 0;
           mixStatus = "complete";
-          // Advance YTM's own queue, then hand audio back to its native player.
+          // Let YouTube Music advance its own queue naturally. Calling
+          // nextVideo() here can skip the intended incoming track if YTM has
+          // already advanced on its own.
           setVolume(native, 0);
-          try {
-            if (typeof native.nextVideo === "function") native.nextVideo();
-            else document.querySelector(".next-button.ytmusic-player-bar")?.click();
-          } catch (error) {
-            setStatus("Crossfade complete, but native queue advance failed: " + String(error));
-          }
           handoffToNative(shadowTrackId);
         }
       };
@@ -744,7 +739,7 @@
         setStatus("Preparing next track automatically…");
         await shadowApi.create(next.videoId);
         shadowApi.setVolume(0);
-        setStatus("Next track loaded and paused at 0:00 · waiting for the current track to approach its end.");
+        setStatus("Next track preloaded silently · waiting for the current track to approach its end.");
       } catch (error) {
         setStatus("Automatic preload failed: " + (error?.message || String(error)));
       } finally {
@@ -765,7 +760,10 @@
         }
         const nativeData = currentNativeData().data;
         if (nativeData?.video_id !== expectedId) {
-          setStatus("Waiting for YTM native player handoff timed out. Shadow track remains active.");
+          // Do not unmute a different native track: the shadow track remains
+          // the audible source until YTM reaches the expected queue item.
+          setStatus("YTM has not advanced to the expected next track yet. Keeping the incoming track active.");
+          handoffBusy = false;
           return;
         }
         const shadow = shadowApi.player;
@@ -806,9 +804,15 @@
       if (!player || !data || state !== 1) return;
       const currentId = data.video_id || "";
       if (lastNativeVideoId && currentId !== lastNativeVideoId) {
-        // Track changed outside our transition (manual skip, autoplay, etc.).
-        if (shadowApi.player) shadowApi.destroy();
-        shadowTrackId = "";
+        // If YTM has naturally advanced to the shadow track, handoff owns it.
+        // Otherwise this was an external skip/queue change: discard stale preload.
+        const shadowId = shadowApi.player?.getVideoData?.()?.video_id || "";
+        if (shadowApi.player && currentId !== shadowId && !handoffBusy) {
+          shadowApi.destroy();
+          shadowTrackId = "";
+          shadowTrackTitle = "";
+          shadowTrackArtist = "";
+        }
       }
       lastNativeVideoId = currentId;
       const next = getQueueNext();
